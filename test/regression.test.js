@@ -152,6 +152,48 @@ eq('新增王五在末尾', after[2].name, '王五');
 eq('新增李四无学号', after[3].id, '');
 eq('新增李四姓名', after[3].name, '李四');
 
+console.log('== 候选池过滤（三层） ==');
+const seatRoster = [
+  { uid: 'a', id: 'A1', group: 'G1', drawn: false, excluded: false },
+  { uid: 'b', id: 'A2', group: 'G1', drawn: true, excluded: false },
+  { uid: 'c', id: 'A3', group: 'G2', drawn: false, excluded: false },
+  { uid: 'd', id: 'A4', group: 'G2', drawn: false, excluded: true },
+  { uid: 'e', id: '', group: '', drawn: false, excluded: false },
+];
+eq('unique 过滤已抽中', T.poolFilter(seatRoster, { mode: 'unique' }).map(p => p.uid), ['a', 'c', 'e']);
+eq('过滤已排除', T.poolFilter(seatRoster, { mode: 'repeat' }).map(p => p.uid), ['a', 'b', 'c', 'e']);
+eq('分组范围 G1', T.poolFilter(seatRoster, { mode: 'repeat', scope: 'group', group: 'G1' }).map(p => p.uid), ['a', 'b']);
+eq('分组范围 __none', T.poolFilter(seatRoster, { mode: 'repeat', scope: 'group', group: '__none' }).map(p => p.uid), ['e']);
+eq('unique + 分组 + 排除 叠加', T.poolFilter(seatRoster, { mode: 'unique', scope: 'group', group: 'G1' }).map(p => p.uid), ['a']);
+eq('空名单返回空', T.poolFilter([], { mode: 'unique' }), []);
+
+console.log('== 座位网格纯函数 ==');
+eq('7 人近方阵', T.seatNearSquare(7), { rows: 3, cols: 3 });
+eq('47 人近方阵', T.seatNearSquare(47), { rows: 7, cols: 7 });
+eq('1 人近方阵', T.seatNearSquare(1), { rows: 1, cols: 1 });
+eq('0 人兜底 1×1', T.seatNearSquare(0), { rows: 1, cols: 1 });
+eq('1×4 容不下 7 人 → 2×4', T.seatFitGrid(1, 4, 7), { rows: 2, cols: 4 });
+eq('3×3 容得下 7 人 → 不变', T.seatFitGrid(3, 3, 7), { rows: 1 * 3, cols: 3 });
+eq('2×5 容得下 9 人 → 不变', T.seatFitGrid(2, 5, 9), { rows: 2, cols: 5 });
+eq('0 人 → 1×1', T.seatFitGrid(0, 0, 0), { rows: 1, cols: 1 });
+eq('10 人 1×1 → 4×3 或更大且容量≥10', T.seatFitGrid(1, 1, 10).rows * T.seatFitGrid(1, 1, 10).cols >= 10, true);
+eq('按座位号升序', T.seatOrderList([{ uid: 'x', order: 1 }, { uid: 'y', order: 2 }], { x: 5, y: 2 }, []), ['y', 'x']);
+eq('无号时按旧网格位置', T.seatOrderList([{ uid: 'x', order: 1 }, { uid: 'y', order: 2 }], {}, ['y', 'x']), ['y', 'x']);
+eq('有号优先于无号', T.seatOrderList([{ uid: 'x', order: 1 }, { uid: 'y', order: 2 }], { x: 3 }, []), ['x', 'y']);
+eq('同号按录入顺序', T.seatOrderList([{ uid: 'x', order: 2 }, { uid: 'y', order: 1 }], {}, []), ['y', 'x']);
+eq('座位号去重（先到先得）', T.seatNumbersClean({ x: 1, y: 1, z: 2 }, ['x', 'y', 'z']), { x: 1, z: 2 });
+eq('座位号剔除非法值', T.seatNumbersClean({ x: 0, y: -3, z: 'abc', w: 7 }, ['x', 'y', 'z', 'w']), { w: 7 });
+eq('座位号剔除已离名单的 uid', T.seatNumbersClean({ x: 1, gone: 2 }, ['x']), { x: 1 });
+eq('座位号允许大于人数（留缺口）', T.seatNumbersClean({ x: 9 }, ['x']), { x: 9 });
+const bad = T.seatValidateNumbers([{ uid: 'x', no: 1 }, { uid: 'y', no: 1 }]);
+eq('重复号码被标记', bad.dup, [1]);
+eq('重复 → 校验失败', bad.ok, false);
+eq('合法号码通过', T.seatValidateNumbers([{ uid: 'x', no: 1 }, { uid: 'y', no: 3 }]).ok, true);
+eq('非法号码被标记', T.seatValidateNumbers([{ uid: 'x', no: 0 }]).invalid, [0]);
+eq('缺号被标记', T.seatValidateNumbers([{ uid: 'x', no: '' }]).empty, ['x']);
+eq('已入座计数（重复/失效不计）', T.seatOccupiedCount(['a', 'b', 'a', null, 'zz'], ['a', 'b']), 2);
+eq('未入座 uid', T.seatUnseatedUids(['a', 'b', 'c'], ['a', null, 'c']), ['b']);
+
 console.log('');
 console.log('结果：' + pass + ' 通过，' + fail + ' 失败');
 process.exit(fail ? 1 : 0);
