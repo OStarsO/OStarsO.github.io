@@ -194,6 +194,18 @@ eq('缺号被标记', T.seatValidateNumbers([{ uid: 'x', no: '' }]).empty, ['x']
 eq('已入座计数（重复/失效不计）', T.seatOccupiedCount(['a', 'b', 'a', null, 'zz'], ['a', 'b']), 2);
 eq('未入座 uid', T.seatUnseatedUids(['a', 'b', 'c'], ['a', null, 'c']), ['b']);
 
+console.log('== 座位热度（seatHeat） ==');
+const heat1 = T.seatHeat([{ seat: 0 }, { seat: 0 }, { seat: 8 }, { seat: 99 }, {}], 3, 3);
+eq('空格与越界不计入', heat1.total, 3);
+eq('最高次数', heat1.max, 2);
+eq('覆盖座位数', heat1.covered, 2);
+eq('容量', heat1.capacity, 9);
+eq('按格计数', heat1.counts, [2, 0, 0, 0, 0, 0, 0, 0, 1]);
+eq('空历史不报错', T.seatHeat([], 2, 2), { counts: [0, 0, 0, 0], max: 0, covered: 0, capacity: 4, total: 0 });
+eq('字符串 seat 兼容', T.seatHeat([{ seat: '4' }], 2, 2).counts[0], 0);
+eq('字符串 seat 计数', T.seatHeat([{ seat: '0' }], 2, 2).counts[0], 1);
+eq('未入座 uid 过滤', T.seatUnseatedUids(['a', 'b'], ['a']), ['b']);
+
 console.log('');
 console.log('结果：' + pass + ' 通过，' + fail + ' 失败');
 process.exit(fail ? 1 : 0);
