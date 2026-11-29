@@ -122,11 +122,12 @@
       </div>
 
       <div class="draw-mode">
-        <input type="range" id="drawModeRange" min="0" max="2" step="1" value="2" aria-label="抽取模式 / Draw mode">
+        <input type="range" id="drawModeRange" min="0" max="3" step="1" value="0" aria-label="抽取模式 / Draw mode">
         <div class="draw-mode-labels">
-          <span data-mode="number" data-zh="抽序号" data-en="By number">抽序号</span>
-          <span data-mode="seat" data-zh="抽座位" data-en="By seat">抽座位</span>
           <span data-mode="name" data-zh="抽名字" data-en="By name">抽名字</span>
+          <span data-mode="id" data-zh="抽学号" data-en="By student ID">抽学号</span>
+          <span data-mode="number" data-zh="抽座位号" data-en="By seat no.">抽座位号</span>
+          <span data-mode="seat" data-zh="抽座位" data-en="By seat">抽座位</span>
         </div>
       </div>
       <div class="draw-actions">
@@ -134,7 +135,7 @@
         <button class="draw-btn ten" id="drawTenBtn" data-zh="十 连" data-en="TEN PULL">十 连</button>
       </div>
       <div class="draw-extra">
-        <button type="button" class="mini-btn" id="drawIdBtn" data-zh="🎓 学号抽" data-en="🎓 Draw ID">🎓 学号抽</button>
+        <button type="button" class="mini-btn" id="drawIdBtn" data-zh="🎓 抽学号" data-en="🎓 Draw ID" data-zh-title="独立模式：点击后滑块切到抽学号" data-en-title="Independent mode: slider switches to student ID" title="独立模式：点击后滑块切到抽学号">🎓 抽学号</button>
         <button type="button" class="mini-btn" id="openSeatBtn" data-zh="🪑 座位表" data-en="🪑 Seat map">🪑 座位表</button>
       </div>
       <div class="stage-foot" id="pityHint"></div>
@@ -684,6 +685,8 @@
     <div class="modal-foot">
       <button type="button" id="seatDrawBtn" class="primary" data-zh="抽座位" data-en="Draw a seat">抽座位</button>
       <button type="button" id="seatExportBtn" data-zh="导出座位 Excel" data-en="Export seat Excel">导出座位 Excel</button>
+      <button type="button" id="seatPngBtn" data-zh="导出座位图 PNG" data-en="Seat map PNG">导出座位图 PNG</button>
+      <button type="button" id="seatPrintBtn" data-zh="打印 A4 横向" data-en="Print A4 landscape">打印 A4 横向</button>
       <button type="button" data-close data-zh="关闭" data-en="Close">关闭</button>
     </div>
   </div>
@@ -765,6 +768,9 @@
 </div>
 
 <div class="toast-box" id="toastBox"></div>
+
+<!-- 座位表 A4 横向打印版式（仅打印时可见，由 printSeatMap() 填充） -->
+<div id="seatPrintRoot" aria-hidden="true"></div>
 
 
 
