@@ -74,14 +74,14 @@
               <span class="caret">▾</span>
             </button>
             <div class="anim-menu" id="animMenu">
-              <button type="button" data-anim="classic" class="active">🌊 经典</button>
-              <button type="button" data-anim="thunder">⚡ 雷霆</button>
-              <button type="button" data-anim="meteor">☄️ 流星</button>
-              <button type="button" data-anim="spin">🌀 旋涡</button>
-              <button type="button" data-anim="pulse">💫 脉冲</button>
-              <button type="button" data-anim="glitch">🔮 幻象</button>
-              <button type="button" data-anim="starlight">✨ 星河</button>
-              <button type="button" data-anim="sakura">🌸 樱花</button>
+              <button type="button" data-anim="classic" data-zh="🌊 经典" data-en="🌊 Classic">🌊 经典</button>
+              <button type="button" data-anim="thunder" data-zh="⚡ 雷霆" data-en="⚡ Thunder">⚡ 雷霆</button>
+              <button type="button" data-anim="meteor" data-zh="☄️ 流星" data-en="☄️ Meteor">☄️ 流星</button>
+              <button type="button" data-anim="spin" data-zh="🌀 旋涡" data-en="🌀 Vortex">🌀 旋涡</button>
+              <button type="button" data-anim="pulse" data-zh="💫 脉冲" data-en="💫 Pulse">💫 脉冲</button>
+              <button type="button" data-anim="glitch" data-zh="🔮 幻象" data-en="🔮 Illusion">🔮 幻象</button>
+              <button type="button" data-anim="starlight" data-zh="✨ 星河" data-en="✨ Starlight">✨ 星河</button>
+              <button type="button" data-anim="sakura" data-zh="🌸 樱花" data-en="🌸 Sakura">🌸 樱花</button>
             </div>
           </div>
         </div>
@@ -459,6 +459,7 @@
                     <button type="button" data-speed="1.5">1.5x</button>
                   </div>
                   <p class="set-desc" data-zh="抽卡动画的播放速度；抽取途中也可以点遮罩右上角的「跳过 ▸」直接看结果。" data-en="Playback speed of the draw animation. During a draw you can also hit “Skip ▸” in the overlay to jump straight to the result.">抽卡动画的播放速度；抽取途中也可以点遮罩右上角的「跳过 ▸」直接看结果。</p>
+                  <p class="set-desc" id="animNameOut">当前动画：🌊 经典</p>
                 </section>
 
           <section class="set-sec">
@@ -687,6 +688,7 @@
       <button type="button" id="seatExportBtn" data-zh="导出座位 Excel" data-en="Export seat Excel">导出座位 Excel</button>
       <button type="button" id="seatPngBtn" data-zh="导出座位图 PNG" data-en="Seat map PNG">导出座位图 PNG</button>
       <button type="button" id="seatPrintBtn" data-zh="打印 A4 横向" data-en="Print A4 landscape">打印 A4 横向</button>
+      <button type="button" id="seatProjectBtn2" data-zh="⛶ 投屏" data-en="⛶ Project">⛶ 投屏</button>
       <button type="button" data-close data-zh="关闭" data-en="Close">关闭</button>
     </div>
   </div>
@@ -752,6 +754,9 @@
     </div>
   </div>
 </div>
+
+<!-- 投屏模式：退出入口（仅 body.projecting 时可见） -->
+<button type="button" id="seatProjectExit" class="seat-project-exit" data-zh="✕ 退出投屏" data-en="✕ Exit projection">✕ 退出投屏</button>
 
 <!-- PK 对抗弹窗 -->
 <div class="modal" id="pkModal" role="dialog" aria-modal="true" aria-labelledby="pkTitle" aria-hidden="true">
