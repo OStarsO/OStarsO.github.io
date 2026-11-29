@@ -101,6 +101,11 @@
     { id: 'stats', zh: '统计面板', en: 'Stats', def: 'i' },
     { id: 'settings', zh: '打开设置', en: 'Settings', def: 's' },
     { id: 'pk', zh: '分组 PK', en: 'Group PK', def: 'p' },
+    { id: 'seats', zh: '座位表', en: 'Seat map', def: 'o' },
+    { id: 'cycleMode', zh: '切换抽取模式', en: 'Cycle draw mode', def: 'm' },
+    { id: 'seatDraw', zh: '抽座位', en: 'Draw a seat', def: 'd' },
+    { id: 'undo', zh: '撤销', en: 'Undo', def: 'ctrl+z' },
+    { id: 'redo', zh: '重做', en: 'Redo', def: 'ctrl+shift+z' },
     { id: 'reset', zh: '重置系统', en: 'Reset', def: 'r' }
   ];
   // 称号：按次数 / 星级授予
@@ -499,6 +504,7 @@
       starFilter: 'all', countFilter: 'all', excludeFilter: 'all',
       pointScope: 'recent10', pointSort: 'points', pointLogUid: 'all', pointLogRange: 'all',
       seatFlat: null, drawMode: 'name', seatRot: 34, seatRotZ: 0, seatZoom: 1,
+      seatStay: true, seatCount: 1, seatRange: 'all', seatRangeIdx: 1,
       accent: '', bg: 'auto', bgImage: '',
       animSpeed: '1', title: 'auto',
       seed: '', pickCount: 10, balance: false, longPressMs: 480,
@@ -798,6 +804,10 @@
             seatRot: Math.max(6, Math.min(70, Number(S.seatRot) || 34)),
             seatRotZ: Math.max(-32, Math.min(32, Number(S.seatRotZ) || 0)),
             seatZoom: Math.max(0.6, Math.min(1.6, Number(S.seatZoom) || 1)),
+            seatStay: S.seatStay !== false,
+            seatCount: Math.max(1, Math.min(10, Number(S.seatCount) || 1)),
+            seatRange: ['all', 'row', 'col'].indexOf(S.seatRange) >= 0 ? S.seatRange : 'all',
+            seatRangeIdx: Math.max(1, Math.min(99, Number(S.seatRangeIdx) || 1)),
             accent: typeof S.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(S.accent) ? S.accent : '',
             bg: ['auto', 'aurora', 'sunset', 'forest', 'mono'].indexOf(S.bg) >= 0 ? S.bg : 'auto',
             bgImage: typeof S.bgImage === 'string' && S.bgImage.slice(0, 11) === 'data:image/' ? S.bgImage : '',
@@ -1381,13 +1391,20 @@
   /* ---------------- 滚动锁定 + 弹窗 ---------------- */
   var lockCount = 0;
   var openLayers = [];
+  function setAppInert(on) {
+    var app = document.querySelector('.app');
+    if (!app) return;
+    try { app.inert = !!on; } catch (e) { }
+    if (on) app.setAttribute('aria-hidden', 'true');
+    else app.removeAttribute('aria-hidden');
+  }
   function lockScroll() {
     lockCount++;
-    if (lockCount === 1) document.body.classList.add('locked');
+    if (lockCount === 1) { document.body.classList.add('locked'); setAppInert(true); }
   }
   function unlockScroll() {
     lockCount = Math.max(0, lockCount - 1);
-    if (lockCount === 0) document.body.classList.remove('locked');
+    if (lockCount === 0) { document.body.classList.remove('locked'); setAppInert(false); }
   }
   function markOpen(el) {
     if (openLayers.indexOf(el) < 0) { openLayers.push(el); lockScroll(); }
@@ -1464,7 +1481,9 @@
   window.addEventListener('keydown', function (e) {
     if (e.key !== 'Tab') return;
     var top = openLayers[openLayers.length - 1];
-    if (!top || !top.classList || !top.classList.contains('modal') || !top.classList.contains('active')) return;
+    var isLayer = top && top.classList && (top.classList.contains('modal') ||
+      top.classList.contains('draw-overlay') || top.classList.contains('ten-overlay'));
+    if (!isLayer || !top.classList.contains('active')) return;
     var f = focusables(top);
     if (!f.length) return;
     var first = f[0], last = f[f.length - 1], act = document.activeElement;
@@ -1666,11 +1685,23 @@
     var ok = poolUidSet();
     return state.participants.filter(function (p) { return p.id && ok[p.uid]; });
   }
-  function poolSeats() {
+  /* 座位抽取范围：all / 第 N 排 / 第 N 列（1 基），空座天然不在候选里 */
+  function seatRangeOpts() {
+    var S = state.settings;
+    if (S.seatRange === 'row') return { row: Math.max(1, Number(S.seatRangeIdx) || 1) };
+    if (S.seatRange === 'col') return { col: Math.max(1, Number(S.seatRangeIdx) || 1) };
+    return null;
+  }
+  function poolSeats(opts) {
     var by = participantsByUid(), out = [], ok = poolUidSet();
+    var C = Math.max(1, Number(state.seatmap && state.seatmap.cols) || 1);
+    var row = opts && opts.row, col = opts && opts.col;
     (state.seatmap && Array.isArray(state.seatmap.grid) ? state.seatmap.grid : []).forEach(function (uid, i) {
       var p = uid ? by[uid] : null;
-      if (p && ok[p.uid]) out.push({ p: p, seat: i, no: Number(state.seatmap.numbers[uid]) || 0 });
+      if (!p || !ok[p.uid]) return;
+      if (row && Math.floor(i / C) + 1 !== row) return;
+      if (col && (i % C) + 1 !== col) return;
+      out.push({ p: p, seat: i, no: Number(state.seatmap.numbers[uid]) || 0 });
     });
     return out;
   }
@@ -2080,7 +2111,7 @@
     if (srcEl) {
       srcEl.textContent = src === 'id' ? (L === 'en' ? 'ID DRAW' : '学号抽')
         : (src === 'seat' ? (L === 'en' ? 'SEAT' : '座位抽')
-          : (src === 'number' ? (L === 'en' ? 'NUMBER' : '序号抽') : ''));
+          : (src === 'number' ? (L === 'en' ? 'SEAT NO.' : '座位号抽') : ''));
       srcEl.style.display = src === 'roster' ? 'none' : 'inline-flex';
     }
     if (seatEl) {
@@ -2304,14 +2335,18 @@
     o.className = 'draw-overlay ' + animClass();
     void o.offsetWidth;
     o.classList.add('active');
+    o.setAttribute('aria-hidden', 'false');
     var sk = $('#skipDrawBtn'); if (sk) sk.classList.add('active');
     markOpen(o);
+    try { o.setAttribute('tabindex', '-1'); o.focus({ preventScroll: true }); } catch (e) { }
   }
   function hideDrawOverlay() {
     var o = $('#drawOverlay'); if (!o) return;
     o.classList.remove('active');
+    o.setAttribute('aria-hidden', 'true');
     var sk = $('#skipDrawBtn'); if (sk) sk.classList.remove('active');
     markClosed(o);
+    try { var b = $('#drawBtn'); if (b && !anyLayerOpen()) b.focus({ preventScroll: true }); } catch (e) { }
   }
   function updateTenTitle() {
     var sub = $('#tenTitleSub'); if (!sub) return;
@@ -2326,14 +2361,17 @@
     o.className = 'ten-overlay ' + animClass();
     void o.offsetWidth;
     o.classList.add('active');
+    o.setAttribute('aria-hidden', 'false');
     updateTenTitle();
     var sk = $('#skipTenBtn'); if (sk) sk.classList.add('active');
     markOpen(o);
+    try { o.setAttribute('tabindex', '-1'); o.focus({ preventScroll: true }); } catch (e) { }
     tenOpenedAt = Date.now();
   }
   function hideTenOverlay() {
     var o = $('#tenOverlay'); if (!o) return;
     o.classList.remove('active');
+    o.setAttribute('aria-hidden', 'true');
     var sk = $('#skipTenBtn'); if (sk) sk.classList.remove('active');
     tenState.open = false;
     busy = false;
@@ -2358,84 +2396,153 @@
     return true;
   }
 
-  /* ---------------- 座位抽签演出：座位表聚光灯巡游 ---------------- */
+  /* ---------------- 座位抽签演出：聚光灯巡游 / 十连依次点亮 ---------------- */
   var seatShow = { running: false, skip: false, popAt: 0 };
+  var seatTempHits = {};        /* 十连临时点亮：只存 uid，不写入 state，不持久化 */
+  var seatFxClass = '';         /* 'fx-4' / 'fx-5'：座位舞台的稀有度氛围 */
+  function clearSeatHits() { seatTempHits = {}; seatFxClass = ''; }
   function delay(ms) {
     return new Promise(function (r) { setTimeout(r, Math.max(0, Number(ms) || 0)); });
   }
-  function seatStagePop(winEl, p, seatIdx) {
+  function prefersReduce() {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+  }
+  /* 演出降级：系统「减少动态效果」/ 低配设备 / low-spec 类 */
+  function seatFxLite() {
+    return prefersReduce() || LOW_END || document.body.classList.contains('low-spec');
+  }
+  function seatElByCell(cell) {
+    return document.querySelector('#seatBody .seat[data-seat="' + cell + '"]');
+  }
+  /* 落点：座位升起 + 星级光效 */
+  function seatLand(seatIdx, star) {
+    var stage = $('#seatStage'), el = seatElByCell(seatIdx);
+    if (el) {
+      el.classList.add('hit');
+      if (star >= 4) el.classList.add('hit-' + star);
+      try { el.scrollIntoView({ block: 'center', behavior: seatFxLite() ? 'auto' : 'smooth' }); } catch (e) { }
+    }
+    if (star >= 4) { seatFxClass = 'fx-' + star; if (stage) stage.classList.add(seatFxClass); }
+    return el;
+  }
+  function seatStagePop(winEl, p, seatIdx, star) {
     var stage = $('#seatStage');
     if (!stage || !winEl) return;
     var old = stage.querySelector('.seat-winner-pop');
     if (old) old.parentNode.removeChild(old);
     var no = seatNoOf(p.uid);
     var pop = document.createElement('div');
-    pop.className = 'seat-winner-pop';
-    pop.innerHTML = '<b>' + esc(p.name) + '</b><span>' + esc(seatLabel(seatIdx)) +
-      (no ? ' · #' + no : '') + '</span>' +
-      '<i>' + (lang() === 'en' ? 'Seat drawn' : '座位已抽中') + '</i>';
+    pop.className = 'seat-winner-pop' + (star >= 4 ? ' pop-' + star : '');
+    pop.innerHTML = '<b>' + esc(p.name) + '</b>' +
+      (star ? '<em class="pop-stars" style="--sc:' + (STAR_COLORS[star] || '#9aa5c4') + '">' + stars(star) + '</em>' : '') +
+      '<span>' + esc(seatLabel(seatIdx)) + (no ? ' · #' + no : '') + '</span>' +
+      '<i>' + (star === 5 ? (lang() === 'en' ? 'FIVE STAR' : '五 星 出 货')
+        : (star === 4 ? (lang() === 'en' ? 'FOUR STAR' : '四 星')
+          : (lang() === 'en' ? 'Seat drawn' : '座位已抽中'))) + '</i>';
     stage.appendChild(pop);
     seatShow.popAt = Date.now();
   }
-  /* 聚光灯巡游：步进 70ms 起步、按时间平方缓出到 320ms；点舞台 / Esc 可跳过 */
-  async function drawSeatShow(winner, seatIdx) {
+  function seatSfx(star) {
+    Sfx.play(star === 5 ? 'five' : (star === 4 ? 'success' : 'result'), star === 5 ? 1 : 0.9);
+  }
+  /* 单抽座位：巡游（70→320ms 减速）→ 落点升起 → 姓名 + 星级；lite 模式只落点一次 */
+  async function drawSeatShow(winner, seatIdx, star) {
+    var lite = seatFxLite();
     seatEdit = false; seatSel = null;
     openModal($('#seatModal'));
     renderSeatMap();
-    await delay(320);
     var stage = $('#seatStage');
+    if (!lite) await delay(spd(320));
     var cells = [].slice.call(document.querySelectorAll('#seatBody .seat'));
     if (!cells.length || seatIdx < 0) return;
-    var path = cells.filter(function (el) { return Number(el.dataset.seat) !== seatIdx; });
-    for (var i = path.length - 1; i > 0; i--) {
-      var j = Math.floor(Math.random() * (i + 1));
-      var t = path[i]; path[i] = path[j]; path[j] = t;
+    if (!lite) {
+      var path = cells.filter(function (el) { return Number(el.dataset.seat) !== seatIdx; });
+      for (var i = path.length - 1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i + 1));
+        var t = path[i]; path[i] = path[j]; path[j] = t;
+      }
+      path = path.slice(0, Math.min(path.length, 26));
+      seatShow.running = true;
+      seatShow.skip = false;
+      var onSkip = function () { seatShow.skip = true; };
+      if (stage) { stage.classList.add('skippable'); stage.addEventListener('pointerdown', onSkip); }
+      var hint = stage && stage.querySelector('.seat-skip-hint');
+      if (stage && !hint) {
+        hint = document.createElement('div');
+        hint.className = 'seat-skip-hint';
+        hint.textContent = lang() === 'en' ? 'Tap to skip' : '点击可跳过';
+        stage.appendChild(hint);
+      }
+      var budget = Math.min(2300, 900 + cells.length * 45);
+      var elapsed = 0;
+      for (var k = 0; k < path.length; k++) {
+        if (seatShow.skip) break;
+        var el = path[k];
+        el.classList.add('spot');
+        Sfx.play('tick', 0.34);
+        var frac = Math.min(1, elapsed / budget);
+        var step = 70 + (320 - 70) * frac * frac;   // 70 → 320ms 减速
+        await delay(spd(step));
+        el.classList.remove('spot');
+        elapsed += step;
+      }
+      if (stage) {
+        stage.removeEventListener('pointerdown', onSkip);
+        stage.classList.remove('skippable');
+        if (hint && hint.parentNode) hint.parentNode.removeChild(hint);
+      }
+      seatShow.running = false;
     }
-    path = path.slice(0, Math.min(path.length, 26));
+    var winEl = seatLand(seatIdx, star);
+    seatSfx(star);
+    seatStagePop(winEl, winner, seatIdx, star);
+    // 停留：lite ≤160ms；正常按速度缩放但至少 400ms
+    await delay(lite ? 90 : Math.max(400, spd(seatShow.skip ? 700 : 1500)));
+    if (state.settings.seatStay === false) { closeEl($('#seatModal')); await delay(180); }
+  }
+
+  /* 十连座位：先开座位图，再按抽取顺序依次点亮 10 个座位（卡堆随后作为第二层信息） */
+  async function seatTenShow(results) {
+    var items = (results || []).filter(function (r) { return r && r.seat != null && Number(r.seat) >= 0; });
+    if (!items.length) return;
+    var lite = seatFxLite();
+    seatEdit = false; seatSel = null;
+    openModal($('#seatModal'));
+    renderSeatMap();
+    if (!lite) await delay(spd(240));
     seatShow.running = true;
     seatShow.skip = false;
+    var stage = $('#seatStage');
     var onSkip = function () { seatShow.skip = true; };
-    if (stage) {
-      stage.classList.add('skippable');
-      stage.addEventListener('pointerdown', onSkip);
-    }
-    var L = lang();
+    if (stage) { stage.classList.add('skippable'); stage.addEventListener('pointerdown', onSkip); }
     var hint = stage && stage.querySelector('.seat-skip-hint');
     if (stage && !hint) {
       hint = document.createElement('div');
       hint.className = 'seat-skip-hint';
-      hint.textContent = L === 'en' ? 'Tap to skip' : '点击可跳过';
+      hint.textContent = lang() === 'en' ? 'Tap to skip' : '点击可跳过';
       stage.appendChild(hint);
     }
-    var budget = Math.min(2300, 900 + cells.length * 45);
-    var elapsed = 0;
-    for (var k = 0; k < path.length; k++) {
-      if (seatShow.skip) break;
-      var el = path[k];
-      el.classList.add('spot');
-      Sfx.play('tick', 0.34);
-      var frac = Math.min(1, elapsed / budget);
-      var step = 70 + (320 - 70) * frac * frac;   // 70 → 320ms 减速
-      await delay(step);
-      el.classList.remove('spot');
-      elapsed += step;
+    for (var i = 0; i < items.length; i++) {
+      if (!lite && seatShow.skip) break;
+      var el = seatElByCell(items[i].seat);
+      if (el) {
+        el.classList.add('hit');
+        if (items[i].star >= 4) el.classList.add('hit-' + items[i].star);
+      }
+      if (!lite) Sfx.play('tick', 0.4);
+      if (!lite) await delay(spd(150));
     }
+    items.forEach(function (r) { if (r.p && r.p.uid) seatTempHits[r.p.uid] = 1; });
+    var best = 0;
+    items.forEach(function (r) { if (r.star > best) best = r.star; });
+    if (best >= 4) { seatFxClass = 'fx-' + best; if (stage) stage.classList.add(seatFxClass); }
     if (stage) {
       stage.removeEventListener('pointerdown', onSkip);
       stage.classList.remove('skippable');
       if (hint && hint.parentNode) hint.parentNode.removeChild(hint);
     }
     seatShow.running = false;
-    var winEl = document.querySelector('#seatBody .seat[data-seat="' + seatIdx + '"]');
-    if (winEl) {
-      winEl.classList.add('hit');
-      try { winEl.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { }
-    }
-    Sfx.play('result', 0.95);
-    seatStagePop(winEl, winner, seatIdx);
-    await delay(seatShow.skip ? 600 : 1500);
-    closeEl($('#seatModal'));
-    await delay(180);
+    if (!lite) seatSfx(best || 3);
   }
 
   async function drawSingle(source) {
@@ -2446,7 +2553,7 @@
     if (!precheck()) return;
     var cand;
     if (src === 'number') cand = poolNumbers();
-    else if (src === 'seat') cand = poolSeats();
+    else if (src === 'seat') cand = poolSeats(seatRangeOpts());
     else if (src === 'id') cand = poolIds();
     else cand = pool();
     if (!cand.length) {
@@ -2463,6 +2570,23 @@
     busy = true;
     pushUndo();
     startSeed();
+    // 座位模式支持一次抽多座（count > 1 时走独立分支，单座仍沿用原来的随机路径以保证种子结果不变）
+    if (src === 'seat') {
+      var seatN = Math.max(1, Math.min(10, Number(state.settings.seatCount) || 1));
+      if (seatN > 1 && entries.length) {
+        var picksM = shuffle(entries.slice()).slice(0, Math.min(seatN, entries.length));
+        var resultsM = picksM.map(function (x) {
+          return { p: x.p, star: rollStar(), source: 'seat', seat: x.seat, no: x.no };
+        });
+        var popNoticeM = pityNotice;
+        await seatTenShow(resultsM);
+        registerDraw(resultsM, popNoticeM);
+        busy = false;
+        flushPityNotice();
+        if (Speech && Speech.announceSingle && resultsM.length === 1) Speech.announceSingle(resultsM[0].p, resultsM[0].star, 'seat', resultsM[0].seat, resultsM[0].no);
+        return;
+      }
+    }
     var star = rollStar();
     var pick = entries[Math.floor(rnd() * entries.length)];
     var winner = pick.p || pick;
@@ -2472,11 +2596,16 @@
     // 座位抽：直接进座位表做聚光灯巡游，不再走中央翻牌遮罩
     if (src === 'seat' && seatIdx >= 0) {
       var popNotice = pityNotice;
-      await drawSeatShow(winner, seatIdx);
+      await drawSeatShow(winner, seatIdx, star);
       registerDraw([{ p: winner, star: star, source: src, seat: seatIdx, no: seatNo }], popNotice);
       busy = false;
       flushPityNotice();
       if (Speech && Speech.announceSingle) Speech.announceSingle(winner, star, src, seatIdx, seatNo);
+      // 停留在座位表时，registerDraw 会重绘网格，这里把姓名/星级浮层补回来
+      if ($('#seatModal').classList.contains('active')) {
+        var popEl = seatElByCell(seatIdx);
+        if (popEl) seatStagePop(popEl, winner, seatIdx, star);
+      }
       var lc = $('#lastCard');
       if (lc) { lc.classList.add('flash'); setTimeout(function () { lc.classList.remove('flash'); }, 900); }
       return;
@@ -2733,7 +2862,7 @@
     var mode = state.settings.drawMode || 'name';
     var src = mode === 'seat' ? 'seat' : (mode === 'number' ? 'number' : (mode === 'id' ? 'id' : 'roster'));
     var cand;
-    if (src === 'seat') cand = poolSeats();
+    if (src === 'seat') cand = poolSeats(seatRangeOpts());
     else if (src === 'number') cand = poolNumbers();
     else if (src === 'id') cand = poolIds().map(function (p) { return { p: p, star: 0 }; });
     else cand = pool().map(function (p) { return { p: p, star: 0 }; });
@@ -2776,6 +2905,19 @@
       }
     }
 
+    if (src === 'seat') {
+      // 十连座位：先开座位图依次点亮，卡堆作为第二层信息叠加在上面
+      await seatTenShow(results);
+      renderTenCards(results);
+      showTenOverlay();
+      tenState.open = true;
+      Sfx.play('ten', 1);
+      registerDraw(results, pityNotice);
+      busy = false;
+      tenAnnounced = false;
+      flushPityNotice();
+      return;
+    }
     renderTenCards(results);
     showTenOverlay();
     tenState.open = true;
@@ -2861,7 +3003,16 @@
     });
     var kinds = {};
     state.logs.forEach(function (l) { kinds[l.kind] = (kinds[l.kind] || 0) + 1; });
+    // 座位维度：座位抽次数 + 覆盖率（被抽过的座位 / 已入座座位）
+    var seatDraws = state.history.filter(function (h) { return h.source === 'seat' && h.seat != null; }).length;
+    var seatMap = state.seatmap || {};
+    var seatRows = Math.max(1, Number(seatMap.rows) || 1);
+    var seatCols = Math.max(1, Number(seatMap.cols) || 1);
+    var heat = __core__.seatHeat(state.history, seatRows, seatCols);
+    var seated = __core__.seatOccupiedCount(seatMap.grid || [], state.participants.map(function (p) { return p.uid; }));
+    var seatCoverage = seated ? Math.min(1, heat.covered / seated) : 0;
     return {
+      seatDraws: seatDraws, seatCoverage: seatCoverage, seatCovered: heat.covered, seatSeated: seated,
       total: total, c5: c5, c4: sumObj[4], tenBatches: tenBatches, batches: batches.length,
       maxCount: maxCount, roster: roster, left: left, bestStar: bestStar,
       starCounts: sumObj, repeatDraws: repeatDraws,
@@ -2912,6 +3063,17 @@
       clearTimeout(pop._t);
       pop._t = setTimeout(function () { pop.classList.remove('on'); }, 2800);
     }, delay || 0);
+  }
+
+  /* 静默补录：导入备份/历史后，把已达成的成就直接点亮（不弹窗、不刷屏） */
+  function syncAchievementsSilent() {
+    var st = achievementStats(), changed = false;
+    ACHV.forEach(function (a) {
+      var ok = false;
+      try { ok = !!a.test(st); } catch (e) { ok = false; }
+      if (ok && !state.achv[a.id]) { state.achv[a.id] = Date.now(); changed = true; }
+    });
+    if (changed) save();
   }
 
   function checkAchievements() {
@@ -3722,6 +3884,10 @@
     { id: 'ten', cat: 'novice', ico: '🔟', zh: '十连体验', en: 'Ten pull', test: function (s) { return s.tenBatches >= 1; } },
     { id: 'five', cat: 'novice', ico: '👑', zh: '五星出货', en: 'Five star', test: function (s) { return s.c5 >= 1; } },
     { id: 'roster20', cat: 'novice', ico: '📋', zh: '建好名单', en: 'Roster ready', test: function (s) { return s.roster >= 20; } },
+    /* 座位 */
+    { id: 'seat1', cat: 'novice', ico: '🪑', zh: '首次抽座位', en: 'First seat draw', test: function (s) { return s.seatDraws >= 1; } },
+    { id: 'seat20', cat: 'growth', ico: '🎟', zh: '座位抽 20 次', en: '20 seat draws', test: function (s) { return s.seatDraws >= 20; } },
+    { id: 'seatcover', cat: 'collect', ico: '🗺', zh: '座位全覆盖', en: 'Seat coverage', test: function (s) { return s.seatSeated >= 6 && s.seatCoverage >= 0.9; } },
     /* 成长 */
     { id: 'batch10', cat: 'growth', ico: '📚', zh: '十次抽取', en: '10 batches', test: function (s) { return s.batches >= 10; } },
     { id: 'batch50', cat: 'growth', ico: '📚', zh: '五十次抽取', en: '50 batches', test: function (s) { return s.batches >= 50; } },
@@ -4239,14 +4405,18 @@
     var lastUid = state.last && state.last.uid ? state.last.uid : '';
     var hitIdx = lastUid ? seatIndexOfUid(lastUid) : -1;
     var slotsHtml = '';
+    var firstSeatCell = -1;
+    for (var fc = 0; fc < st.cap; fc++) { if (grid[fc] && by[grid[fc]]) { firstSeatCell = fc; break; } }
     for (var cell = 0; cell < st.cap; cell++) {
       var r = Math.floor(cell / st.cols) + 1, c = cell % st.cols + 1;
       var uid = grid[cell], p = uid ? by[uid] : null;
-      var isHit = p && cell === hitIdx;
+      var isHit = p && (cell === hitIdx || seatTempHits[p.uid]);
       var sel = seatEdit && seatSel === cell;
       var no = p ? seatNoOf(p.uid) : 0;
       var isExc = !!(p && p.excluded);
-      var seatCls = 'seat' + (p ? ' occupied' : ' empty') + (sel ? ' sel' : '') + (isHit ? ' hit' : '') + (isExc ? ' excluded' : '');
+      var hitStar = (isHit && Number(state.last && state.last.star)) || 0;
+      var seatCls = 'seat' + (p ? ' occupied' : ' empty') + (sel ? ' sel' : '') + (isHit ? ' hit' : '') +
+        (isHit && hitStar >= 4 ? ' hit-' + hitStar : '') + (isExc ? ' excluded' : '');
       var seatStyle = '';
       if (p) {
         var cc = groupColor(p.group) || '#6ee7ff';
@@ -4261,9 +4431,10 @@
       // 讲台在舞台下方：逻辑第 1 排必须显示在最下面一行，因此 grid-row 用倒序映射
       var cssRow = st.rows - r + 1;
       slotsHtml += '<div class="seat-slot' + (p ? ' occupied' : ' empty') + '" data-cell="' + cell + '" style="grid-row:' + cssRow + ';grid-column:' + c + '"' +
-        (p ? '' : ' data-empty="1"') + '>' +
+        (p ? '' : ' data-empty="1"' + (seatEdit ? ' tabindex="-1" role="button" aria-label="' +
+          (L === 'en' ? 'Empty slot — press Enter to move the selected seat here' : '空格，选中座位后按回车可移到这里') + '"' : '')) + '>' +
         (p ? '<div class="' + seatCls + '" data-seat="' + cell + '" data-uid="' + uid + '" data-cell="' + cell + '"' +
-          ' role="' + (seatEdit ? 'button' : 'group') + '" tabindex="' + (seatEdit ? '0' : '-1') + '"' + seatStyle +
+          ' role="' + (seatEdit ? 'button' : 'group') + '" tabindex="' + (cell === firstSeatCell ? '0' : '-1') + '"' + seatStyle +
           ' aria-label="' + esc(aria) + '" title="' + esc(aria) + '">' +
           '<span class="seat-no">' + (no ? '#' + no : (L === 'en' ? '—' : '未编号')) + '</span>' +
           '<span class="seat-name">' + esc(p.name) + '</span>' +
@@ -4275,6 +4446,30 @@
     var editRules = L === 'en'
       ? 'The grid always fits the roster but may be larger — extra cells are empty slots (not seats, never drawn). Default is near-square; drag a seat onto another seat to swap, or onto any cell to move, even into its own row/column. Numbers stay with the student.'
       : '座位数至少覆盖名单人数，行/列可以更大，多出来的格子就是空座（不是座位、不参与抽取）。默认近方阵；可把座位拖到任意格子实现互换或移动，也可独立成列/成行；拖动只改位置，不改座位号。';
+    var S0 = state.settings;
+    var rangeMode = ['all', 'row', 'col'].indexOf(S0.seatRange) >= 0 ? S0.seatRange : 'all';
+    var rangeMax = rangeMode === 'col' ? st.cols : st.rows;
+    var rangeIdx = Math.max(1, Math.min(rangeMax, Number(S0.seatRangeIdx) || 1));
+    var idxOpts = '';
+    for (var ri = 1; ri <= Math.max(1, rangeMax); ri++) {
+      idxOpts += '<option value="' + ri + '"' + (ri === rangeIdx ? ' selected' : '') + '>' + ri + '</option>';
+    }
+    var drawBar = seatEdit ? '' :
+      '<div class="seat-draw-bar">' +
+        '<label>' + (L === 'en' ? 'Range ' : '范围 ') +
+          '<select id="seatRangeMode">' +
+            '<option value="all"' + (rangeMode === 'all' ? ' selected' : '') + '>' + (L === 'en' ? 'All' : '全部') + '</option>' +
+            '<option value="row"' + (rangeMode === 'row' ? ' selected' : '') + '>' + (L === 'en' ? 'Row' : '按排') + '</option>' +
+            '<option value="col"' + (rangeMode === 'col' ? ' selected' : '') + '>' + (L === 'en' ? 'Column' : '按列') + '</option>' +
+          '</select>' +
+        '</label>' +
+        (rangeMode === 'all' ? '' : '<label>' + (L === 'en' ? 'No. ' : '第 ') + '<select id="seatRangeIdx">' + idxOpts + '</select>' +
+          (L === 'en' ? '' : (rangeMode === 'row' ? ' 排' : ' 列')) + '</label>') +
+        '<label>' + (L === 'en' ? 'Count ' : '个数 ') +
+          '<input id="seatCount" type="number" min="1" max="10" value="' + (Math.max(1, Math.min(10, Number(S0.seatCount) || 1))) + '"></label>' +
+        '<label class="seat-stay"><input id="seatStay" type="checkbox"' + (S0.seatStay !== false ? ' checked' : '') + '> ' +
+          (L === 'en' ? 'Stay after draw' : '抽完停留') + '</label>' +
+      '</div>';
     var layoutBar = seatEdit
       ? '<div class="seat-layout-bar">' +
           '<label>' + (L === 'en' ? 'Rows' : '行') + ' <input type="number" id="seatRowsInput" min="1" max="' + seatSideLimit() + '" value="' + st.rows + '"></label>' +
@@ -4301,11 +4496,14 @@
             '<button type="button" data-seatmode="edit"' + (seatEdit ? ' class="active"' : '') + '>' + (L === 'en' ? 'Edit mode' : '编辑模式') + '</button>' +
           '</div>' +
           (flat ? '' : '<button type="button" class="mini-btn" id="seatViewReset" title="' + (L === 'en' ? 'Reset camera' : '复位视角') + '">⟲</button>') +
-          '<button type="button" class="mini-btn" id="seatFlatBtn"' + ((st.rows > 8 || st.cols > 12) ? ' disabled title="' + (L === 'en' ? 'Too many rows/columns — 2D is used' : '行/列过多，自动使用 2D') + '"' : '') + '>' + (flat ? (L === 'en' ? '3D view' : '3D 视图') : (L === 'en' ? '2D view' : '2D 视图')) + '</button>' +
+          '<button type="button" class="mini-btn" id="seatFlatBtn"' +
+            (narrow ? ' disabled title="' + (L === 'en' ? 'Small screen — 2D only' : '窄屏固定 2D，指南针手势请在大屏使用') + '"'
+              : ((st.rows > 8 || st.cols > 12) ? ' disabled title="' + (L === 'en' ? 'Too many rows/columns — 2D is used' : '行/列过多，自动使用 2D') + '"' : '')) + '>' +
+            (narrow ? (L === 'en' ? '2D (small screen)' : '2D（窄屏）') : (flat ? (L === 'en' ? '3D view' : '3D 视图') : (L === 'en' ? '2D view' : '2D 视图'))) + '</button>' +
         '</div>' +
       '</div>' +
-      layoutBar +
-      '<div class="seat-stage' + (flat ? ' flat' : '') + (seatEdit ? ' editing' : '') + '" id="seatStage" style="--seat-h:' +
+      layoutBar + drawBar +
+      '<div class="seat-stage' + (flat ? ' flat' : '') + (seatEdit ? ' editing' : '') + (seatFxClass ? ' ' + seatFxClass : '') + '" id="seatStage" style="--seat-h:' +
         Math.round(Math.min(520, Math.max(250, st.rows * 68 + 150))) + 'px' + (flat ? '' :
         ';--seat-rot:' + (Number(state.settings.seatRot) || 34) + 'deg;--seat-rot-z:' + (Number(state.settings.seatRotZ) || 0) + 'deg;--seat-zoom:' + (Number(state.settings.seatZoom) || 1)) + '">' +
         '<div class="seat-floor" id="seatFloor" style="grid-template-columns:repeat(' + st.cols + ',minmax(0,1fr));min-width:' + (st.cols * 62) + 'px;--seat-cols:' + st.cols + ';--seat-rows:' + st.rows + '">' + slotsHtml + '</div>' +
@@ -4322,11 +4520,12 @@
       '</div>';
     var sd = $('#seatDrawBtn');
     if (sd) {
+      var inRange = seatEdit ? 0 : poolSeats(seatRangeOpts()).length;
       sd.style.display = seatEdit ? 'none' : '';
-      sd.disabled = seatEdit || !st.seated;
+      sd.disabled = seatEdit || !inRange;
       sd.textContent = L === 'en' ? 'Draw a seat' : '抽座位';
       sd.title = seatEdit ? (L === 'en' ? 'Switch to draw mode first' : '请先切回抽奖模式')
-        : (!st.seated ? (L === 'en' ? 'No seats yet' : '还没有座位') : '');
+        : (!inRange ? (L === 'en' ? 'No seats in the selected range' : '当前范围内没有可抽的座位') : '');
     }
   }
 
@@ -4843,6 +5042,17 @@
               '<span class="rank-stat" style="color:' + (x.pts > 0 ? '#8affc1' : '#ff9db1') + '">' + fmtSigned(x.pts) + (L === 'en' ? ' pts' : ' 分') + '</span></div>';
           }).join('') + '</div>';
       })() +
+      (function () {
+        if (!st.seatDraws) return '';
+        var pct = Math.round((st.seatCoverage || 0) * 100);
+        return '<div class="sec-title">' + (L === 'en' ? 'SEAT HEATMAP' : '座位热度') + '</div>' +
+          '<div class="seat-heat-meta">' + (L === 'en'
+            ? ('Seat draws ' + st.seatDraws + ' · covered ' + st.seatCovered + '/' + st.seatSeated + ' seats (' + pct + '%)')
+            : ('座位抽 ' + st.seatDraws + ' 次 · 覆盖 ' + st.seatCovered + '/' + st.seatSeated + ' 个座位（' + pct + '%）')) +
+          ' · ' + (L === 'en' ? 'the darker, the hotter' : '颜色越暖表示被抽中越多') + '</div>' +
+          '<canvas id="seatHeatChart" class="stats-canvas heat" width="600" height="200" aria-label="' +
+            (L === 'en' ? 'Seat heat map' : '座位热度图') + '"></canvas>';
+      })() +
       '<div class="sec-title">' + (L === 'en' ? 'TITLE' : '当前称号') + '</div>' +
       '<div class="achv on" style="cursor:default">' +
         '<span class="ico">' + (ttl ? ttl.ico : '🌱') + '</span>' +
@@ -4881,6 +5091,84 @@
         : '');
     drawStatsChart();
     drawGroupChart();
+    drawSeatHeatChart();
+  }
+
+  /* 座位热度图：Canvas 直绘（颜色越暖 = 被抽中次数越多） */
+  function drawSeatHeatChart() {
+    var cv = $('#seatHeatChart');
+    if (!cv || !cv.getContext) return;
+    var sm = state.seatmap || {};
+    var rows = Math.max(1, Number(sm.rows) || 1);
+    var cols = Math.max(1, Number(sm.cols) || 1);
+    var heat = __core__.seatHeat(state.history, rows, cols);
+    var by = participantsByUid();
+    var grid = sm.grid || [];
+    var w = Math.max(260, cv.clientWidth || 600);
+    var gap = 5;
+    var cell = Math.max(22, Math.min(52, Math.floor((w - 8) / cols) - gap));
+    var h = rows * (cell + gap) + 26;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+    cv.style.height = h + 'px';
+    var g = cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    var max = heat.max || 1;
+    var ox = Math.max(0, (w - cols * (cell + gap) + gap) / 2);
+    var L = lang();
+    for (var i = 0; i < rows * cols; i++) {
+      var r = Math.floor(i / cols), c = i % cols;
+      var x = ox + c * (cell + gap), y = r * (cell + gap);
+      var uid = grid[i], p = uid ? by[uid] : null;
+      var n = heat.counts[i] || 0;
+      g.save();
+      g.beginPath();
+      var rr = 6;
+      g.moveTo(x + rr, y);
+      g.arcTo(x + cell, y, x + cell, y + cell, rr);
+      g.arcTo(x + cell, y + cell, x, y + cell, rr);
+      g.arcTo(x, y + cell, x, y, rr);
+      g.arcTo(x, y, x + cell, y, rr);
+      g.closePath();
+      if (!p) {
+        g.fillStyle = 'rgba(255,255,255,.03)';
+        g.fill();
+        g.setLineDash([4, 4]);
+        g.strokeStyle = 'rgba(255,255,255,.12)';
+        g.lineWidth = 1;
+        g.stroke();
+      } else {
+        var t = n / max;
+        var fill = n ? ('rgba(' + Math.round(110 + 145 * t) + ',' + Math.round(231 - 30 * t) + ',' + Math.round(255 - 200 * t) + ',' + (0.22 + 0.6 * t) + ')')
+                     : 'rgba(255,255,255,.05)';
+        g.fillStyle = fill;
+        g.fill();
+        g.strokeStyle = n ? 'rgba(255,215,0,' + (0.35 + 0.45 * t) + ')' : 'rgba(255,255,255,.14)';
+        g.lineWidth = 1;
+        g.stroke();
+        g.fillStyle = n ? 'rgba(12,18,34,.85)' : 'rgba(214,232,255,.55)';
+        g.font = '700 12px "Microsoft YaHei", system-ui, sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(String(n || '·'), x + cell / 2, y + cell / 2);
+        if (cell >= 34) {
+          g.fillStyle = 'rgba(214,232,255,.5)';
+          g.font = '600 9px monospace';
+          var no = seatNoOf(p.uid);
+          g.fillText(no ? '#' + no : '', x + cell / 2, y + 9);
+        }
+      }
+      g.restore();
+    }
+    g.fillStyle = 'rgba(214,232,255,.55)';
+    g.font = '600 10px "Microsoft YaHei", system-ui, sans-serif';
+    g.textAlign = 'left';
+    g.textBaseline = 'alphabetic';
+    g.fillText(L === 'en'
+      ? ('max ' + (heat.max || 0) + ' · empty slots excluded')
+      : ('最高 ' + (heat.max || 0) + ' 次 · 空格不计'), ox, h - 6);
   }
 
   /* Canvas 图表：左侧星级分布（横向条），右侧最近 20 抽星级走势（折线） */
@@ -5080,11 +5368,22 @@
 
   function exportCsv() {
     if (!state.history.length) { toast(lang() === 'en' ? 'Nothing to export yet' : '还没有抽取记录可导出', 'err'); return; }
-    var head = lang() === 'en' ? ['#', 'Name', 'Student ID', 'Group', 'Stars', 'Batch', 'Time'] : ['序号', '姓名', '学号', '分组', '星级', '批次', '时间'];
+    var head = lang() === 'en'
+      ? ['#', 'Name', 'Student ID', 'Group', 'Stars', 'Batch', 'Time', 'Source', 'Seat no.', 'Seat', 'Seed']
+      : ['序号', '姓名', '学号', '分组', '星级', '批次', '时间', '来源', '座位号', '座位', '种子'];
+    var srcLabel = function (h) {
+      var L2 = lang() === 'en';
+      if (h.source === 'seat') return L2 ? 'seat' : '座位';
+      if (h.source === 'number') return L2 ? 'seat no.' : '座位号';
+      if (h.source === 'id') return L2 ? 'student ID' : '学号';
+      return L2 ? 'name' : '名字';
+    };
+    var q = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
     var lines = [head.join(',')];
     state.history.forEach(function (h) {
-      lines.push([h.index, '"' + String(h.name).replace(/"/g, '""') + '"', '"' + String(h.id || '').replace(/"/g, '""') + '"',
-        '"' + String(h.group || '').replace(/"/g, '""') + '"', h.star, h.batchId, h.time].join(','));
+      lines.push([h.index, q(h.name), q(h.id || ''), q(h.group || ''), h.star, h.batchId, h.time,
+        q(srcLabel(h)), q(h.no || ''), q(h.seatLabel || (h.seat != null ? seatLabel(h.seat) : '')),
+        q(h.seedHash || '')].join(','));
     });
     download('点名结果_' + stamp() + '.csv', '\ufeff' + lines.join('\r\n'), 'text/csv;charset=utf-8');
     toast(lang() === 'en' ? 'CSV exported' : 'CSV 已导出', 'ok');
@@ -5364,7 +5663,13 @@
         [L === 'en' ? 'Stars' : '星级']: h.star,
         [L === 'en' ? 'Batch' : '批次']: h.batchId,
         [L === 'en' ? 'Mode' : '模式']: h.mode === 'repeat' ? (L === 'en' ? 'repeatable' : '可重复') : (L === 'en' ? 'no-repeat' : '不重复'),
-        [L === 'en' ? 'Time' : '时间']: h.time
+        [L === 'en' ? 'Time' : '时间']: h.time,
+        [L === 'en' ? 'Source' : '来源']: h.source === 'seat' ? (L === 'en' ? 'seat' : '座位')
+          : (h.source === 'number' ? (L === 'en' ? 'seat no.' : '座位号')
+            : (h.source === 'id' ? (L === 'en' ? 'student ID' : '学号') : (L === 'en' ? 'name' : '名字'))),
+        [L === 'en' ? 'Seat no.' : '座位号']: h.no || '',
+        [L === 'en' ? 'Seat' : '座位']: h.seatLabel || (h.seat != null ? seatLabel(h.seat) : ''),
+        [L === 'en' ? 'Seed' : '种子']: h.seedHash || ''
       };
     });
     var st = achievementStats();
@@ -5374,7 +5679,9 @@
       { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? '5★' : '五星次数', [L === 'en' ? 'Value' : '数值']: st.c5 },
       { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? '4★' : '四星次数', [L === 'en' ? 'Value' : '数值']: st.c4 },
       { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? 'Ten pulls' : '十连次数', [L === 'en' ? 'Value' : '数值']: st.tenBatches },
-      { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? 'Best star' : '最高星级', [L === 'en' ? 'Value' : '数值']: st.bestStar || 0 }
+      { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? 'Best star' : '最高星级', [L === 'en' ? 'Value' : '数值']: st.bestStar || 0 },
+      { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? 'Seat draws' : '座位抽次数', [L === 'en' ? 'Value' : '数值']: st.seatDraws || 0 },
+      { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? 'Seat coverage' : '座位覆盖率', [L === 'en' ? 'Value' : '数值']: Math.round((st.seatCoverage || 0) * 100) + '%' }
     ];
     try {
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(roster), L === 'en' ? 'Roster' : '名单');
@@ -6082,7 +6389,7 @@
       drawSingle('id');
     });
     var osb = $('#openSeatBtn');
-    if (osb) osb.addEventListener('click', function () { openModal($('#seatModal')); });
+    if (osb) osb.addEventListener('click', function () { clearSeatHits(); openModal($('#seatModal')); });
     var dmRange = $('#drawModeRange');
     if (dmRange) dmRange.addEventListener('input', function () {
       var v = Math.max(0, Math.min(DRAW_MODES.length - 1, Math.round(Number(dmRange.value) || 0)));
@@ -6117,19 +6424,7 @@
     if (expBtn) expBtn.addEventListener('click', function () { Sfx.play('click', 0.5); openModal($('#exportModal')); });
 
     // 统一动作分发：底部 dock 只剩撤销/重做，其余入口在设置面板「快捷入口」
-    function runAction(a) {
-      if (a === 'import') openModal($('#importModal'));
-      else if (a === 'history') openModal($('#historyModal'));
-      else if (a === 'stats') openModal($('#statsModal'));
-      else if (a === 'points') openModal($('#pointsModal'));
-      else if (a === 'seats') openModal($('#seatModal'));
-      else if (a === 'export') openModal($('#exportModal'));
-      else if (a === 'settings') openModal($('#settingsModal'));
-      else if (a === 'pk') { openModal($('#pkModal')); renderPk(); }
-      else if (a === 'undo') undo();
-      else if (a === 'redo') redo();
-      else if (a === 'reset') resetAll();
-    }
+    // 动作分发统一走模块级 runAction()（见下方），避免同名函数互相遮蔽
     var dock = $('#dock');
     if (dock) dock.addEventListener('click', function (e) {
       var b = e.target.closest ? e.target.closest('[data-action]') : null;
@@ -6146,6 +6441,7 @@
       Sfx.play('click', 0.5);
       var a = b.dataset.action;
       closeEl($('#settingsModal'));
+      if (a === 'seats') clearSeatHits();
       setTimeout(function () { runAction(a); }, 120);
     });
 
@@ -7138,6 +7434,7 @@
           return;
         }
         if (e.target.closest('#seatFlatBtn')) {
+          if ((window.innerWidth || 1280) <= 720) return;   // 窄屏固定 2D
           state.settings.seatFlat = !isSeatFlat();
           save(); renderSeatMap();
           Sfx.play('click', 0.45);
@@ -7172,22 +7469,58 @@
           moveSeatTo(state.seatmap.grid[seatSel], Number(slot.dataset.cell));
         }
       });
+      seatBody.addEventListener('change', function (e) {
+        var t = e.target;
+        if (!t || !t.id) return;
+        if (t.id === 'seatRangeMode') {
+          state.settings.seatRange = ['all', 'row', 'col'].indexOf(t.value) >= 0 ? t.value : 'all';
+          state.settings.seatRangeIdx = 1;
+          save(); renderSeatMap(); return;
+        }
+        if (t.id === 'seatRangeIdx') {
+          state.settings.seatRangeIdx = Math.max(1, Number(t.value) || 1);
+          save(); return;
+        }
+        if (t.id === 'seatCount') {
+          state.settings.seatCount = Math.max(1, Math.min(10, Number(t.value) || 1));
+          save(); return;
+        }
+        if (t.id === 'seatStay') {
+          state.settings.seatStay = !!t.checked;
+          save(); return;
+        }
+      });
       seatBody.addEventListener('keydown', function (e) {
-        var s = e.target.closest ? e.target.closest('.seat') : null;
-        if (!s || !seatEdit) return;
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); seatClick(Number(s.dataset.seat)); return; }
+        var t = e.target;
+        var cellEl = t && t.closest ? t.closest('[data-seat]') || t.closest('.seat-slot[data-empty]') : null;
+        if (!cellEl) return;
+        var isSeat = cellEl.hasAttribute('data-seat');
+        var cell = Number(isSeat ? cellEl.dataset.seat : cellEl.dataset.cell);
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (!seatEdit) return;
+          e.preventDefault();
+          if (isSeat) seatClick(cell);
+          else if (seatSel != null && state.seatmap.grid[seatSel]) moveSeatTo(state.seatmap.grid[seatSel], cell);
+          return;
+        }
         var st = seatStats(), cols = st.cols;
-        var cur = Number(s.dataset.seat);
-        // 屏幕上「向上」= 远离讲台 = 逻辑排号 +1（第 1 排在讲台侧）
         var dr = e.key === 'ArrowUp' ? 1 : (e.key === 'ArrowDown' ? -1 : 0);
         var dc = e.key === 'ArrowLeft' ? -1 : (e.key === 'ArrowRight' ? 1 : 0);
         if (!dr && !dc) return;
         e.preventDefault();
-        // 沿方向找下一个有人的座位（空格跳过）
-        var row = Math.floor(cur / cols) + dr, col = (cur % cols) + dc;
+        // 沿方向找下一个可聚焦格：有人的座位，或编辑态的空格
+        var row = Math.floor(cell / cols) + dr, col = (cell % cols) + dc;
         while (row >= 0 && row < st.rows && col >= 0 && col < cols) {
-          var target = document.querySelector('#seatBody .seat[data-seat="' + (row * cols + col) + '"]');
-          if (target) { try { target.focus(); } catch (err) { } return; }
+          var idx2 = row * cols + col;
+          var target = document.querySelector('#seatBody .seat[data-seat="' + idx2 + '"]') ||
+            (seatEdit ? document.querySelector('#seatBody .seat-slot[data-empty][data-cell="' + idx2 + '"]') : null);
+          if (target) {
+            var prev = document.querySelector('#seatBody [data-seat][tabindex="0"], #seatBody .seat-slot[tabindex="0"]');
+            if (prev) prev.setAttribute('tabindex', '-1');
+            target.setAttribute('tabindex', '0');
+            try { target.focus(); } catch (err) { }
+            return;
+          }
           row += dr; col += dc;
         }
       });
@@ -7331,7 +7664,6 @@
         return;
       }
 
-      if (mod && (k === 'z' || k === 'Z')) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
       // 座位巡游中：Esc / 空格 / 回车 = 跳过巡游（不关闭座位表）
       if (seatShow.running && (k === 'Escape' || k === ' ' || k === 'Enter' || k === 'Spacebar')) {
         e.preventDefault();
@@ -7364,6 +7696,13 @@
         typing = tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable;
       }
       if (typing) return;
+      // 撤销 / 重做：可重绑，弹窗打开时也生效
+      var scU = state.settings.shortcuts;
+      if (scU.enabled) {
+        var pU = keyFromEvent(e);
+        if (pU && pU === scU.keys.redo) { e.preventDefault(); runAction('redo'); return; }
+        if (pU && pU === scU.keys.undo) { e.preventDefault(); runAction('undo'); return; }
+      }
       if (anyLayerOpen()) return;
 
       var sc = state.settings.shortcuts;
@@ -7402,9 +7741,27 @@
     else if (id === 'ten') drawTen();
     else if (id === 'import') openModal($('#importModal'));
     else if (id === 'history') openModal($('#historyModal'));
+    else if (id === 'points') openModal($('#pointsModal'));
+    else if (id === 'export') openModal($('#exportModal'));
     else if (id === 'stats') openModal($('#statsModal'));
     else if (id === 'settings') openModal($('#settingsModal'));
     else if (id === 'pk') { openModal($('#pkModal')); renderPk(); }
+    else if (id === 'seats') { clearSeatHits(); openModal($('#seatModal')); }
+    else if (id === 'cycleMode') {
+      var idx = DRAW_MODES.indexOf(state.settings.drawMode || 'name');
+      state.settings.drawMode = DRAW_MODES[(idx + 1) % DRAW_MODES.length];
+      save(); syncDrawModeUI(); renderStageNote();
+      var NAMES = { name: '抽名字', id: '抽学号', number: '抽座位号', seat: '抽座位' };
+      var EN = { name: 'name', id: 'student ID', number: 'seat no.', seat: 'seat' };
+      toast(lang() === 'en' ? ('Mode: ' + EN[state.settings.drawMode]) : ('模式：' + NAMES[state.settings.drawMode]), 'ok');
+    }
+    else if (id === 'seatDraw') {
+      state.settings.drawMode = 'seat';
+      save(); syncDrawModeUI(); renderStageNote();
+      drawSingle('seat');
+    }
+    else if (id === 'undo') undo();
+    else if (id === 'redo') redo();
     else if (id === 'reset') resetAll();
   }
 
@@ -7675,6 +8032,7 @@
     renderScope();
     renderAll();
     restoreUndo();
+    syncAchievementsSilent();
     updateStorageInfo(storageBroken);
     if (storageBroken) showUnsavedBanner();
     if (state.history.length > HIST_SOFT) setTimeout(maybeHistoryHint, 2600);
@@ -7706,6 +8064,7 @@
     handleSeatImportFile: handleSeatImportFile,
     pool: pool, poolIds: poolIds, poolSeats: poolSeats, poolNumbers: poolNumbers,
     seatTrayHtml: seatTrayHtml, exportSeatPng: exportSeatPng, printSeatMap: printSeatMap,
+    exportCsv: exportCsv, checkAchievements: checkAchievements, achievementStats: achievementStats,
     addSeatLine: addSeatLine,
     syncSeatmap: syncSeatmap,
     autoNumberSeats: autoNumberSeats,
