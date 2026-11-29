@@ -206,6 +206,26 @@ eq('字符串 seat 兼容', T.seatHeat([{ seat: '4' }], 2, 2).counts[0], 0);
 eq('字符串 seat 计数', T.seatHeat([{ seat: '0' }], 2, 2).counts[0], 1);
 eq('未入座 uid 过滤', T.seatUnseatedUids(['a', 'b'], ['a']), ['b']);
 
+console.log('== 抽签 / 座位表 UI 纯逻辑 ==');
+// 已抽中判定：unique 模式过滤 drawn（poolFilter）
+const drawRoster = [
+  { uid: 'a', drawn: true, excluded: false, group: 'G1' },
+  { uid: 'b', drawn: false, excluded: false, group: 'G1' },
+  { uid: 'c', drawn: false, excluded: true, group: 'G2' },
+];
+eq('unique 过滤已抽中', T.poolFilter(drawRoster, { mode: 'unique' }).map(p => p.uid), ['b']);
+eq('repeat 不过滤已抽中', T.poolFilter(drawRoster, { mode: 'repeat' }).map(p => p.uid), ['a', 'b']);
+// 越界提示
+eq('排越界提示（中文）', T.seatRangeError({ seatRange: 'row', seatRangeIdx: 30 }, { rows: 6, cols: 4 }, 'zh'), '第 30 排不存在，当前共 6 排');
+eq('列越界提示（英文）', T.seatRangeError({ seatRange: 'col', seatRangeIdx: 9 }, { rows: 6, cols: 4 }, 'en'), 'Column 9 does not exist — there are 4 columns.');
+eq('范围合法返回 null', T.seatRangeError({ seatRange: 'row', seatRangeIdx: 3 }, { rows: 6, cols: 4 }, 'zh'), null);
+eq('全量范围返回 null', T.seatRangeError({ seatRange: 'all' }, { rows: 6, cols: 4 }, 'zh'), null);
+// 动画名解析
+const animMap = { classic: { zh: '🌊 经典', en: '🌊 Classic' }, thunder: { zh: '⚡ 雷霆', en: '⚡ Thunder' } };
+eq('动画名中文', T.animName(animMap, 'thunder', 'zh'), '⚡ 雷霆');
+eq('动画名英文', T.animName(animMap, 'thunder', 'en'), '⚡ Thunder');
+eq('动画名回退 classic', T.animName(animMap, 'nope', 'en'), '🌊 Classic');
+
 console.log('');
 console.log('结果：' + pass + ' 通过，' + fail + ' 失败');
 process.exit(fail ? 1 : 0);
