@@ -304,6 +304,31 @@
     return { counts: counts, max: max, covered: covered, capacity: cap, total: total };
   }
 
+  /* ---------- 抽签 / 座位表 UI 纯逻辑（供 app.js 与回归测试共用） ---------- */
+  /* 座位范围越界提示：返回具体文案，null 表示合法 */
+  function seatRangeError(settings, seatmap, lang) {
+    var S = settings || {};
+    var sm = seatmap || {};
+    var rows = Math.max(1, Number(sm.rows) || 1);
+    var cols = Math.max(1, Number(sm.cols) || 1);
+    if (S.seatRange === 'row' && Number(S.seatRangeIdx) > rows) {
+      return lang === 'en'
+        ? ('Row ' + S.seatRangeIdx + ' does not exist — there are ' + rows + ' rows.')
+        : ('第 ' + S.seatRangeIdx + ' 排不存在，当前共 ' + rows + ' 排');
+    }
+    if (S.seatRange === 'col' && Number(S.seatRangeIdx) > cols) {
+      return lang === 'en'
+        ? ('Column ' + S.seatRangeIdx + ' does not exist — there are ' + cols + ' columns.')
+        : ('第 ' + S.seatRangeIdx + ' 列不存在，当前共 ' + cols + ' 列');
+    }
+    return null;
+  }
+  /* 动画名解析：ANIMS 为 { id: {zh,en} } */
+  function animName(map, id, lang) {
+    var a = (map && map[id]) || (map && map.classic) || { zh: '', en: '' };
+    return lang === 'en' ? a.en : a.zh;
+  }
+
   api.clamp100 = clamp100;
   api.normalizeStars = normalizeStars;
   api.defaultStars = defaultStars;
@@ -328,6 +353,8 @@
   api.seatOccupiedCount = seatOccupiedCount;
   api.seatUnseatedUids = seatUnseatedUids;
   api.seatHeat = seatHeat;
+  api.seatRangeError = seatRangeError;
+  api.animName = animName;
 
   var g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this);
   g.__core__ = api;
