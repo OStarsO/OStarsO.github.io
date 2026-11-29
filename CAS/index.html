@@ -755,8 +755,9 @@
   </div>
 </div>
 
-<!-- 投屏模式：退出入口（仅 body.projecting 时可见） -->
+<!-- 投屏模式：退出入口 + 悬浮抽座位胶囊（仅 body.projecting 时可见） -->
 <button type="button" id="seatProjectExit" class="seat-project-exit" data-zh="✕ 退出投屏" data-en="✕ Exit projection">✕ 退出投屏</button>
+<button type="button" id="seatProjectDraw" class="seat-project-draw" data-zh="🎲 抽座位" data-en="🎲 Draw">🎲 抽座位</button>
 
 <!-- PK 对抗弹窗 -->
 <div class="modal" id="pkModal" role="dialog" aria-modal="true" aria-labelledby="pkTitle" aria-hidden="true">
@@ -781,6 +782,11 @@
 
 <script src="core.js"></script>
 <script src="app.js"></script>
+<!-- 功能域模块：在 app.js 填充 __CAS__ 命名空间后加载，挂载各自域的能力（普通 script，无构建） -->
+<script src="seat.js"></script>
+<script src="draw.js"></script>
+<script src="points.js"></script>
+<script src="importer.js"></script>
 
 <!-- xlsx.b64.js 不再静态引入：app.js 在首次导入/导出 Excel 时动态加载，避免首屏被 1.17 MB 载荷拖慢 -->
 </body>
