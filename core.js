@@ -284,6 +284,26 @@
     return (uids || []).filter(function (u) { return !inGrid[u]; });
   }
 
+  /* 座位热度：按历史里的 seat 索引聚合。返回 {counts, max, covered, capacity, total} */
+  function seatHeat(history, rows, cols) {
+    rows = Math.max(1, Math.round(Number(rows) || 1));
+    cols = Math.max(1, Math.round(Number(cols) || 1));
+    var cap = rows * cols;
+    var counts = new Array(cap);
+    for (var i = 0; i < cap; i++) counts[i] = 0;
+    var max = 0, covered = 0, total = 0;
+    (history || []).forEach(function (h) {
+      if (!h || h.seat == null || h.seat === '') return;
+      var idx = Math.round(Number(h.seat));
+      if (!(idx >= 0 && idx < cap)) return;
+      counts[idx]++;
+      total++;
+      if (counts[idx] > max) max = counts[idx];
+    });
+    counts.forEach(function (c) { if (c > 0) covered++; });
+    return { counts: counts, max: max, covered: covered, capacity: cap, total: total };
+  }
+
   api.clamp100 = clamp100;
   api.normalizeStars = normalizeStars;
   api.defaultStars = defaultStars;
@@ -307,6 +327,7 @@
   api.seatValidateNumbers = seatValidateNumbers;
   api.seatOccupiedCount = seatOccupiedCount;
   api.seatUnseatedUids = seatUnseatedUids;
+  api.seatHeat = seatHeat;
 
   var g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this);
   g.__core__ = api;
