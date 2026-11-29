@@ -86,8 +86,7 @@
     sakura: { zh: '🌸 樱花', en: '🌸 Sakura' }
   };
   function animName(id, L) {
-    var a = ANIMS[id] || ANIMS.classic;
-    return (L || lang()) === 'en' ? a.en : a.zh;
+    return __core__.animName(ANIMS, id, (L || lang()));
   }
   var PRESETS = {
     standard: { zh: '标准', en: 'Standard', stars: { 5: 2, 4: 8, 3: 20, 2: 30, 1: 40 } },
@@ -813,7 +812,7 @@
             drawMode: ['name', 'id', 'number', 'seat'].indexOf(S.drawMode) >= 0 ? S.drawMode : 'name',
             seatRot: Math.max(6, Math.min(70, Number(S.seatRot) || 34)),
             seatRotZ: Math.max(-32, Math.min(32, Number(S.seatRotZ) || 0)),
-            seatZoom: Math.max(0.6, Math.min(1.6, Number(S.seatZoom) || 1)),
+            seatZoom: Math.max(0.6, Math.min(2.5, Number(S.seatZoom) || 1)),
             seatStay: S.seatStay !== false,
             seatCount: Math.max(1, Math.min(10, Number(S.seatCount) || 1)),
             seatRange: ['all', 'row', 'col'].indexOf(S.seatRange) >= 0 ? S.seatRange : 'all',
@@ -1702,22 +1701,9 @@
     if (S.seatRange === 'col') return { col: Math.max(1, Number(S.seatRangeIdx) || 1) };
     return null;
   }
-  /* 校验范围是否越界；越界返回具体错误文案，null 表示合法 */
+  /* 校验范围是否越界；越界返回具体错误文案，null 表示合法（纯逻辑在 core.seatRangeError） */
   function seatRangeError() {
-    var S = state.settings, L = lang();
-    var sm = state.seatmap || {};
-    var rows = Math.max(1, Number(sm.rows) || 1), cols = Math.max(1, Number(sm.cols) || 1);
-    if (S.seatRange === 'row' && Number(S.seatRangeIdx) > rows) {
-      return L === 'en'
-        ? ('Row ' + S.seatRangeIdx + ' does not exist — there are ' + rows + ' rows.')
-        : ('第 ' + S.seatRangeIdx + ' 排不存在，当前共 ' + rows + ' 排');
-    }
-    if (S.seatRange === 'col' && Number(S.seatRangeIdx) > cols) {
-      return L === 'en'
-        ? ('Column ' + S.seatRangeIdx + ' does not exist — there are ' + cols + ' columns.')
-        : ('第 ' + S.seatRangeIdx + ' 列不存在，当前共 ' + cols + ' 列');
-    }
-    return null;
+    return __core__.seatRangeError(state.settings, state.seatmap, lang());
   }
   function poolSeats(opts) {
     var by = participantsByUid(), out = [], ok = poolUidSet();
@@ -4707,13 +4693,21 @@
     g.textAlign = 'left';
     g.fillStyle = '#eaf2ff';
     g.font = '800 27px "Microsoft YaHei", system-ui, sans-serif';
-    var titleTxt = state.settings.title || (L === 'en' ? 'Seat map' : '座位表');
-    g.fillText(titleTxt, pad, pad + 26);
+    g.fillText(L === 'en' ? 'Seat map' : '座位表', pad, pad + 26);
+    // 副标题：优先当前名单库名；否则 N 人 · 网格 RxC
+    var libName = '';
+    if (libs && libs.current) {
+      var cur = libs.list.filter(function (x) { return x.id === libs.current; })[0];
+      if (cur && cur.name) libName = cur.name;
+    }
+    var subTitle = libName
+      ? (L === 'en' ? (libName + ' · grid ' + st.rows + '×' + st.cols) : (libName + ' · 网格 ' + st.rows + '×' + st.cols))
+      : (L === 'en'
+        ? (st.total + ' people · grid ' + st.rows + '×' + st.cols)
+        : (st.total + ' 人 · 网格 ' + st.rows + '×' + st.cols));
     g.fillStyle = 'rgba(214,232,255,.62)';
     g.font = '500 14px "Microsoft YaHei", system-ui, sans-serif';
-    g.fillText((L === 'en'
-      ? ('Grid ' + st.rows + '×' + st.cols + ' · ' + st.seated + ' seats · numbered ' + st.numbered + '/' + st.total)
-      : ('网格 ' + st.rows + '×' + st.cols + ' · ' + st.seated + ' 个座位 · 已编号 ' + st.numbered + '/' + st.total)), pad, pad + 50);
+    g.fillText(subTitle, pad, pad + 50);
 
     function roundRect(x, y, w, h, r) {
       g.beginPath();
@@ -6447,6 +6441,7 @@
     if (osb) osb.addEventListener('click', function () { clearSeatHits(); openModal($('#seatModal')); });
 
     /* 投屏模式：全屏 + 只留座位区（隐藏标题/工具栏/关闭按钮/Dock），Esc/退出按钮退出 */
+    var projPrevZoom = null;
     function enterProject() {
       var el = document.documentElement;
       document.body.classList.add('projecting');
@@ -6454,11 +6449,31 @@
       if (req) {
         try { req.call(el); } catch (e) { }
       }
+      // 按视口重新计算座位缩放，尽量铺满屏幕（上限 2.5）
+      var stage = $('#seatStage'), floor = $('#seatFloor');
+      if (stage && floor && !stage.classList.contains('flat')) {
+        if (projPrevZoom == null) projPrevZoom = Number(state.settings.seatZoom) || 1;
+        var vw = window.innerWidth, vh = window.innerHeight;
+        var fw = floor.scrollWidth || floor.offsetWidth || 1;
+        var fh = floor.scrollHeight || floor.offsetHeight || 1;
+        var z = Math.min(2.5, Math.max(0.6, Math.min(vw / fw, vh / fh) * 1.1));
+        state.settings.seatZoom = Math.round(z * 100) / 100;
+        seatViewApply();
+      }
       Sfx.play('click', 0.5);
       toast(lang() === 'en' ? 'Projection mode — press Esc or the exit button to leave' : '投屏模式：按 Esc 或「退出投屏」返回', 'ok');
     }
     function exitProject() {
       document.body.classList.remove('projecting');
+      if (projPrevZoom != null) {
+        state.settings.seatZoom = projPrevZoom;
+        projPrevZoom = null;
+        var stage2 = $('#seatStage');
+        if (stage2) {
+          stage2.style.setProperty('--seat-zoom', state.settings.seatZoom);
+        }
+        save();
+      }
       if (document.fullscreenElement || document.webkitFullscreenElement) {
         var ex = document.exitFullscreen || document.webkitExitFullscreen;
         if (ex) { try { ex.call(document); } catch (e) { } }
@@ -6476,6 +6491,15 @@
     });
     var projExit = $('#seatProjectExit');
     if (projExit) projExit.addEventListener('click', function () { exitProject(); });
+    var projDraw = $('#seatProjectDraw');
+    if (projDraw) projDraw.addEventListener('click', function () {
+      // 投屏态抽座位：切到座位模式并执行座位抽（演出会更新座位图）
+      if (state.settings.drawMode !== 'seat') {
+        state.settings.drawMode = 'seat';
+        save(); syncDrawModeUI(); renderStageNote();
+      }
+      drawSingle('seat');
+    });
     document.addEventListener('fullscreenchange', function () {
       if (!document.fullscreenElement && !document.webkitFullscreenElement) document.body.classList.remove('projecting');
     });
@@ -7645,7 +7669,7 @@
           var ks = Object.keys(stagePtrs);
           var a = stagePtrs[ks[0]], b = stagePtrs[ks[1]];
           var dist = Math.hypot(a.x - b.x, a.y - b.y);
-          var z = Math.max(0.6, Math.min(1.6, stageStart.zoom * (dist / stageStart.dist)));
+          var z = Math.max(0.6, Math.min(2.5, stageStart.zoom * (dist / stageStart.dist)));
           state.settings.seatZoom = z; seatViewApply();
           return;
         }
@@ -7698,7 +7722,7 @@
         if (!stage || stage.classList.contains('flat')) return;
         e.preventDefault();
         var z = (Number(state.settings.seatZoom) || 1) + (e.deltaY > 0 ? -0.06 : 0.06);
-        state.settings.seatZoom = Math.max(0.6, Math.min(1.6, Number(z.toFixed(2))));
+        state.settings.seatZoom = Math.max(0.6, Math.min(2.5, Number(z.toFixed(2))));
         seatViewApply();
         clearTimeout(seatBody._zw);
         seatBody._zw = setTimeout(function () { save(); }, 400);
@@ -8145,6 +8169,24 @@
       }, 2200);
     }
   }
+
+  /* 模块共享命名空间：seat.js / draw.js / points.js / importer.js 通过它读写共享状态与互调 */
+  var C = window.__CAS__ = window.__CAS__ || {};
+  C.$ = $; C.$$ = $$; C.esc = esc; C.n = n; C.stars = stars; C.wait = wait;
+  C.lang = lang; C.toast = toast; C.save = save; C.flushSave = flushSave; C.stateBytes = stateBytes;
+  C.state = state; C.libs = libs;
+  C.pool = pool; C.poolIds = poolIds; C.poolSeats = poolSeats; C.poolNumbers = poolNumbers; C.poolUidSet = poolUidSet;
+  C.participantsByUid = participantsByUid; C.pushUndo = pushUndo; C.undo = undo; C.redo = redo;
+  C.registerDraw = registerDraw; C.rollStar = rollStar; C.rnd = rnd; C.startSeed = startSeed;
+  C.seatLabel = seatLabel; C.seatNoOf = seatNoOf; C.seatIndexOfUid = seatIndexOfUid; C.seatStats = seatStats;
+  C.renderSeatMap = renderSeatMap; C.renderLastCard = renderLastCard; C.renderAll = renderAll;
+  C.renderStageNote = renderStageNote; C.syncDrawModeUI = syncDrawModeUI;
+  C.groupColor = groupColor; C.GROUP_PALETTE = GROUP_PALETTE;
+  C.Sfx = Sfx; C.Speech = Speech; C.ANIMS = ANIMS; C.animName = animName;
+  C.loadSheetJS = loadSheetJS; C.sheetNamesOf = sheetNamesOf; C.sheetToText = sheetToText; C.fillSheetSelect = fillSheetSelect; C.readFileText = readFileText;
+  C.applyPoints = applyPoints; C.exportPoints = exportPoints; C.recountPoints = recountPoints;
+  C.seatSheetAoa = seatSheetAoa; C.exportSeatXlsx = exportSeatXlsx; C.importSeatExcel = importSeatExcel;
+  C.handleSeatImportFile = handleSeatImportFile; C.parseImport = parseImport; C.renderImportPreview = renderImportPreview;
 
   /* 回归测试钩子：与 core.js 共用实现，浏览器控制台可用 window.__test__ 调试 */
   window.__test__ = Object.assign({}, window.__core__ || {}, {
