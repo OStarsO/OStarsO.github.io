@@ -1,7 +1,8 @@
 /* sw.js — 离线缓存（P1）。file:// 下不会注册，HTTP(S) 首次访问后可用。 */
-const CACHE = 'cas-v7';
+const CACHE = 'cas-v8';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './core.js',
+  './seat.js', './draw.js', './points.js', './importer.js',
   './manifest.webmanifest', './icon.svg'
 ];
 /* xlsx.b64.js（1.17 MB）不参与预缓存：它按需懒加载，首次用到时由 fetch handler 自动写入缓存，
