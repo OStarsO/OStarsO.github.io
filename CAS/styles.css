@@ -2443,3 +2443,16 @@ body.projecting .seat-project-exit { display: inline-flex; }
 @media(max-width:720px){
   .seat-project-exit { right: 10px; top: 10px; padding: 8px 12px; font-size: 12px; }
 }
+
+/* 投屏态悬浮「抽座位」胶囊（与退出入口同层，覆盖 modal-foot 被隐藏的问题） */
+.seat-project-draw { position: fixed; right: 18px; bottom: 26px; z-index: 9999; display: none;
+  padding: 13px 22px; border-radius: 99px; font: inherit; font-size: 15px; font-weight: 800;
+  cursor: pointer; color: #0b1224; letter-spacing: .04em;
+  background: linear-gradient(150deg,#6ee7ff,#3fd3f5); border: 1px solid rgba(255,255,255,.4);
+  box-shadow: 0 12px 30px rgba(0,0,0,.4), 0 0 22px rgba(110,231,255,.45); }
+body.projecting .seat-project-draw { display: inline-flex; }
+.seat-project-draw:hover { transform: translateY(-2px); }
+.seat-project-draw:active { transform: translateY(0) scale(.97); }
+@media(max-width:720px){
+  .seat-project-draw { right: 12px; bottom: 18px; padding: 11px 18px; font-size: 14px; }
+}
