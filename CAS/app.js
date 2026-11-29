@@ -7,6 +7,16 @@
   'use strict';
 
   /* ============================================================
+     关于信息（设置 → 关于）
+     profile 留空时显示占位链接；填上作者 GitHub 主页地址后自动生效
+     ============================================================ */
+  var ABOUT = {
+    repo: 'https://github.com/OStarsO/CAS',
+    blog: 'https://ostarso.github.io',
+    profile: 'https://github.com/OStarsO'
+  };
+
+  /* ============================================================
      全局错误兜底（P0）：运行时异常 / 未处理 Promise rejection
      → 友好 Toast + 最近 50 条写入 localStorage，可在设置导出
      ============================================================ */
@@ -91,6 +101,11 @@
     { id: 'stats', zh: '统计面板', en: 'Stats', def: 'i' },
     { id: 'settings', zh: '打开设置', en: 'Settings', def: 's' },
     { id: 'pk', zh: '分组 PK', en: 'Group PK', def: 'p' },
+    { id: 'seats', zh: '座位表', en: 'Seat map', def: 'o' },
+    { id: 'cycleMode', zh: '切换抽取模式', en: 'Cycle draw mode', def: 'm' },
+    { id: 'seatDraw', zh: '抽座位', en: 'Draw a seat', def: 'd' },
+    { id: 'undo', zh: '撤销', en: 'Undo', def: 'ctrl+z' },
+    { id: 'redo', zh: '重做', en: 'Redo', def: 'ctrl+shift+z' },
     { id: 'reset', zh: '重置系统', en: 'Reset', def: 'r' }
   ];
   // 称号：按次数 / 星级授予
@@ -434,10 +449,26 @@
     sample: function () {
       this.speak(lang() === 'en' ? 'Speech is ready.' : '语音播报已开启。');
     },
-    announceSingle: function (p, star) {
+    announceSingle: function (p, star, src, seat, no) {
       if (!p) return;
       var L = lang();
-      this.speak(L === 'en' ? (p.name + ', ' + star + ' stars.') : ('抽中 ' + p.name + '，' + star + ' 星。'));
+      var text;
+      if (src === 'number') {
+        text = L === 'en'
+          ? ('Number ' + (no || '') + ', ' + p.name + '.')
+          : ('序号 ' + (no || '') + '，' + p.name + '。');
+      } else if (src === 'id') {
+        text = L === 'en'
+          ? ('Student ID ' + (p.id || '') + ', ' + p.name + '.')
+          : ('学号 ' + (p.id || '') + '，' + p.name + '。');
+      } else if (src === 'seat') {
+        text = L === 'en'
+          ? ('Seat ' + seatLabel(seat) + ', ' + p.name + '.')
+          : ('座位 ' + seatLabel(seat) + '，' + p.name + '。');
+      } else {
+        text = L === 'en' ? (p.name + ', ' + star + ' stars.') : ('抽中 ' + p.name + '，' + star + ' 星。');
+      }
+      this.speak(text);
     },
     announceTen: function (items) {
       if (!items || !items.length) return;
@@ -472,6 +503,8 @@
       groupColors: {},
       starFilter: 'all', countFilter: 'all', excludeFilter: 'all',
       pointScope: 'recent10', pointSort: 'points', pointLogUid: 'all', pointLogRange: 'all',
+      seatFlat: null, drawMode: 'name', seatRot: 34, seatRotZ: 0, seatZoom: 1,
+      seatStay: true, seatCount: 1, seatRange: 'all', seatRangeIdx: 1,
       accent: '', bg: 'auto', bgImage: '',
       animSpeed: '1', title: 'auto',
       seed: '', pickCount: 10, balance: false, longPressMs: 480,
@@ -480,7 +513,7 @@
     };
   }
   function freshState() {
-    return { version: 4, seq: 1, participants: [], history: [], drawIndex: 0, last: null, achv: {}, logs: [], archive: null, pointLog: [], points: {}, pointSeq: 1, settings: defaultSettings() };
+    return { version: 4, seq: 1, participants: [], history: [], drawIndex: 0, last: null, achv: {}, logs: [], archive: null, pointLog: [], points: {}, pointSeq: 1, seatmap: freshSeatmap(), settings: defaultSettings() };
   }
   var state = freshState();
   var storageBroken = false;
@@ -490,6 +523,132 @@
   var storageWarned = false, histHinted = false;
   var UKEY = 'lottery_undo_v4';
   var LOG_CAP = 200, HIST_SOFT = 1000, UNDO_PERSIST = 10, POINT_LOG_CAP = 2000;
+  /* ---------------- 座位表 v3（只存 uid；行/列/座位号动态） ---------------- */
+  function freshSeatmap() {
+    return { v: 3, rows: 1, cols: 1, grid: [null], numbers: {}, auto: true, n: 0 };
+  }
+  function nearSquare(n) {
+    n = Math.max(0, Math.round(Number(n) || 0));
+    if (n <= 1) return { rows: 1, cols: 1 };
+    return __core__.seatNearSquare(n);
+  }
+  function seatSideLimit(parts) {
+    var n = parts ? (parts.length || 0) : state.participants.length;
+    return Math.max(12, n + 12);
+  }
+  function normalizeSeatmap(raw, parts) {
+    var sm = (raw && typeof raw === 'object') ? raw : {};
+    var grid = Array.isArray(sm.grid) ? sm.grid.slice() : (Array.isArray(sm.seats) ? sm.seats.slice() : []);
+    grid = grid.map(function (u) { return (u && typeof u === 'object') ? u.uid : u; });
+    var lim = seatSideLimit(parts);
+    return {
+      v: 3,
+      rows: Math.max(1, Math.min(lim, Math.round(Number(sm.rows) || 0))),
+      cols: Math.max(1, Math.min(lim, Math.round(Number(sm.cols) || 0))),
+      grid: grid,
+      numbers: (sm.numbers && typeof sm.numbers === 'object') ? sm.numbers : {},
+      auto: sm.auto !== false,
+      n: Math.max(0, Math.round(Number(sm.n) || 0))
+    };
+  }
+  function seatOrder(byUid, oldGrid) {
+    var list = __core__.seatOrderList(state.participants, state.seatmap.numbers, oldGrid || []);
+    return list.map(function (uid) { return byUid[uid]; }).filter(Boolean);
+  }
+  /* 让网格容得下 N 人；默认近方阵；手动布局保留已有位置、把新增的人补进空格；
+     行/列可大于人数，多出来的格子就是空座（不参与抽取） */
+  function syncSeatmap(opts) {
+    opts = opts || {};
+    if (!state.seatmap || typeof state.seatmap !== 'object') state.seatmap = freshSeatmap();
+    var sm = state.seatmap, N = state.participants.length;
+    var lim = seatSideLimit();
+    var valid = {}, byUid = {};
+    state.participants.forEach(function (p) { valid[p.uid] = 1; byUid[p.uid] = p; });
+    var rows = Math.max(1, Math.min(lim, Math.round(Number(sm.rows) || 0)));
+    var cols = Math.max(1, Math.min(lim, Math.round(Number(sm.cols) || 0)));
+    var auto = sm.auto !== false;
+    var oldGrid = (Array.isArray(sm.grid) ? sm.grid : []).map(function (u) {
+      return u ? String(u) : null;
+    });
+    var seen = {}, cleaned = [];
+    oldGrid.forEach(function (u) {
+      if (u && valid[u] && !seen[u]) { seen[u] = 1; cleaned.push(u); }
+      else cleaned.push(null);
+    });
+    if (!N) { rows = 1; cols = 1; cleaned = []; }
+    else if (!sm.rows || !sm.cols || (auto && (sm.n !== N || opts.force))) {
+      var d = nearSquare(N);
+      rows = d.rows; cols = d.cols;
+      auto = true;
+    }
+    // 容量必须 ≥ 人数（纯函数 seatFitGrid：列 ≤ 行时加列，否则加行）
+    var fit = __core__.seatFitGrid(rows, cols, N);
+    rows = fit.rows; cols = fit.cols;
+    // 自动模式：按座位号/旧位置排序后重新排成近方阵
+    if (auto && (sm.n !== N || opts.force || !oldGrid.length)) {
+      var ordered = seatOrder(byUid, oldGrid);
+      cleaned = new Array(rows * cols).fill(null);
+      ordered.forEach(function (p, i) { if (i < cleaned.length) cleaned[i] = p.uid; });
+    }
+    var grid = new Array(rows * cols).fill(null);
+    for (var i = 0; i < Math.min(cleaned.length, grid.length); i++) grid[i] = cleaned[i];
+    // 补入未入座的人（手动布局新增成员）
+    var seated = {};
+    grid.forEach(function (u) { if (u) seated[u] = 1; });
+    var unseated = state.participants.filter(function (p) { return !seated[p.uid]; });
+    var addCell = function () {
+      var nulls = [];
+      grid.forEach(function (u, idx) { if (!u) nulls.push(idx); });
+      while (unseated.length > nulls.length) {
+        var newCols = cols + 1;
+        var expanded = new Array(rows * newCols).fill(null);
+        for (var r = 0; r < rows; r++) {
+          for (var c = 0; c < cols; c++) expanded[r * newCols + c] = grid[r * cols + c];
+        }
+        cols = newCols; grid = expanded;
+        nulls = [];
+        grid.forEach(function (u, idx) { if (!u) nulls.push(idx); });
+      }
+      return nulls;
+    };
+    if (unseated.length) {
+      var nulls = addCell();
+      unseated.forEach(function (p) { var idx = nulls.shift(); if (idx != null) grid[idx] = p.uid; });
+    }
+    // 座位号：唯一且 ≥1 即保留（core.seatNumbersClean）。删除同学后不重排、不清号；
+    // 只有在一个人都没有编号时，才按座位顺序自动编号。
+    var numbers = __core__.seatNumbersClean(sm.numbers, state.participants.map(function (p) { return p.uid; }));
+    if (N > 0 && !Object.keys(numbers).length && opts.autoNumber !== false) {
+      var no = 1;
+      grid.forEach(function (uid) { if (uid && !numbers[uid]) numbers[uid] = no++; });
+    }
+    sm.v = 3; sm.rows = rows; sm.cols = cols; sm.grid = grid;
+    sm.numbers = numbers; sm.auto = auto; sm.n = N;
+  }
+  function seatLabel(i) {
+    var n = Number(i);
+    var sm = state.seatmap || {};
+    var cols = Math.max(1, Number(sm.cols) || 1);
+    var cap = (Number(sm.rows) || 1) * cols;
+    if (!(n >= 0 && n < cap)) return '';
+    return (Math.floor(n / cols) + 1) + (lang() === 'en' ? '-' : '排') + (n % cols + 1) + (lang() === 'en' ? '' : '座');
+  }
+  function seatIndexOfUid(uid) {
+    return state.seatmap && Array.isArray(state.seatmap.grid) ? state.seatmap.grid.indexOf(uid) : -1;
+  }
+  function seatNoOf(uid) {
+    var n = Number(state.seatmap && state.seatmap.numbers && state.seatmap.numbers[uid]);
+    return n >= 1 ? n : 0;
+  }
+  function unseatUids(set) {
+    if (!state.seatmap || !Array.isArray(state.seatmap.grid)) return 0;
+    var n = 0;
+    state.seatmap.grid = state.seatmap.grid.map(function (uid) {
+      if (uid && set[uid]) { n++; return null; }
+      return uid;
+    });
+    return n;
+  }
 
   function numStars(o) {
     var out = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
@@ -526,6 +685,8 @@
               };
             });
           }
+          state.seatmap = normalizeSeatmap(p.seatmap, state.participants);
+          syncSeatmap();
           if (Array.isArray(p.history)) {
             state.history = p.history.filter(function (h) { return h && h.name; }).map(function (h) {
               return {
@@ -535,7 +696,11 @@
                 time: h.time || '', batchId: h.batchId || ('legacy' + (h.ts || 0)), mode: h.mode || 'unique',
                 seedHash: h.seedHash ? String(h.seedHash) : '',
                 seedText: h.seedText ? String(h.seedText).slice(0, 40) : '',
-                pity: h.pity ? String(h.pity) : ''
+                pity: h.pity ? String(h.pity) : '',
+                source: h.source ? String(h.source) : 'roster',
+                seat: (h.seat == null || isNaN(Number(h.seat)) ? null : Number(h.seat)),
+                no: Number(h.no) || 0,
+                seatLabel: h.seatLabel ? String(h.seatLabel) : ''
               };
             });
           }
@@ -634,6 +799,15 @@
             pointSort: ['points', 'plus', 'minus', 'recent'].indexOf(S.pointSort) >= 0 ? S.pointSort : 'points',
             pointLogUid: typeof S.pointLogUid === 'string' ? S.pointLogUid : 'all',
             pointLogRange: ['all', 'today', '7', '30'].indexOf(S.pointLogRange) >= 0 ? S.pointLogRange : 'all',
+            seatFlat: (S.seatFlat === true || S.seatFlat === false) ? S.seatFlat : null,
+            drawMode: ['name', 'id', 'number', 'seat'].indexOf(S.drawMode) >= 0 ? S.drawMode : 'name',
+            seatRot: Math.max(6, Math.min(70, Number(S.seatRot) || 34)),
+            seatRotZ: Math.max(-32, Math.min(32, Number(S.seatRotZ) || 0)),
+            seatZoom: Math.max(0.6, Math.min(1.6, Number(S.seatZoom) || 1)),
+            seatStay: S.seatStay !== false,
+            seatCount: Math.max(1, Math.min(10, Number(S.seatCount) || 1)),
+            seatRange: ['all', 'row', 'col'].indexOf(S.seatRange) >= 0 ? S.seatRange : 'all',
+            seatRangeIdx: Math.max(1, Math.min(99, Number(S.seatRangeIdx) || 1)),
             accent: typeof S.accent === 'string' && /^#[0-9a-fA-F]{6}$/.test(S.accent) ? S.accent : '',
             bg: ['auto', 'aurora', 'sunset', 'forest', 'mono'].indexOf(S.bg) >= 0 ? S.bg : 'auto',
             bgImage: typeof S.bgImage === 'string' && S.bgImage.slice(0, 11) === 'data:image/' ? S.bgImage : '',
@@ -667,6 +841,8 @@
     }
     // 抽中次数以历史为准重建，避免旧数据缺字段
     recount();
+    // 座位表迁移/自动编号后落盘一次（防抖），确保 state.seatmap 持久化
+    save();
     // 兼容旧版本主题 / 动画键
     try {
       var la = localStorage.getItem('lottery_anim_v2');
@@ -898,7 +1074,7 @@
     return JSON.stringify({
       version: state.version, seq: state.seq, participants: state.participants, history: state.history,
       drawIndex: state.drawIndex, last: state.last, achv: state.achv, logs: (state.logs || []).slice(-60),
-      archive: state.archive, pointLog: state.pointLog, pointSeq: state.pointSeq,
+      archive: state.archive, pointLog: state.pointLog, pointSeq: state.pointSeq, seatmap: state.seatmap,
       settings: { groupColors: state.settings.groupColors, pity: state.settings.pity }
     });
   }
@@ -1053,7 +1229,8 @@
     try { localStorage.removeItem(libKey(id)); } catch (e) { }
     selected = {}; editingUid = null; vsStep = 0;
     save();
-    applyLang(); renderAll(); renderSettings(); buildLibList();
+    applyLang();
+    syncDrawModeUI(); renderAll(); renderSettings(); buildLibList();
     toast(lang() === 'en' ? ('Created ' + name) : ('已新建名单库「' + name + '」'), 'ok');
   }
   async function renameLib(id) {
@@ -1113,7 +1290,7 @@
       participants: state.participants, history: state.history, seq: state.seq,
       drawIndex: state.drawIndex, last: state.last,
       settings: state.settings, achv: state.achv, logs: state.logs.slice(-60), archive: state.archive,
-      pointLog: state.pointLog, pointSeq: state.pointSeq
+      pointLog: state.pointLog, pointSeq: state.pointSeq, seatmap: state.seatmap
     });
   }
   function applySnap(json) {
@@ -1137,6 +1314,8 @@
     state.archive = o.archive || null;
     state.pointLog = Array.isArray(o.pointLog) ? o.pointLog : [];
     state.pointSeq = Number(o.pointSeq) || (state.pointLog.length + 1);
+    state.seatmap = normalizeSeatmap(o.seatmap, state.participants);
+    syncSeatmap();
     recountPoints();
     if (Array.isArray(o.logs)) state.logs = o.logs;
   }
@@ -1204,18 +1383,28 @@
     var u = $('#undoBtn'), r = $('#redoBtn');
     if (u) { u.disabled = !undoStack.length; u.style.opacity = undoStack.length ? '' : '.4'; }
     if (r) { r.disabled = !redoStack.length; r.style.opacity = redoStack.length ? '' : '.4'; }
+    // 两颗都不可用时整条 dock 进入 idle：视觉淡出且不拦截点击（避免小屏幕上挡住舞台按钮）
+    var dock = $('#dock');
+    if (dock) dock.classList.toggle('idle', !undoStack.length && !redoStack.length);
   }
 
   /* ---------------- 滚动锁定 + 弹窗 ---------------- */
   var lockCount = 0;
   var openLayers = [];
+  function setAppInert(on) {
+    var app = document.querySelector('.app');
+    if (!app) return;
+    try { app.inert = !!on; } catch (e) { }
+    if (on) app.setAttribute('aria-hidden', 'true');
+    else app.removeAttribute('aria-hidden');
+  }
   function lockScroll() {
     lockCount++;
-    if (lockCount === 1) document.body.classList.add('locked');
+    if (lockCount === 1) { document.body.classList.add('locked'); setAppInert(true); }
   }
   function unlockScroll() {
     lockCount = Math.max(0, lockCount - 1);
-    if (lockCount === 0) document.body.classList.remove('locked');
+    if (lockCount === 0) { document.body.classList.remove('locked'); setAppInert(false); }
   }
   function markOpen(el) {
     if (openLayers.indexOf(el) < 0) { openLayers.push(el); lockScroll(); }
@@ -1233,11 +1422,10 @@
   function focusFirstIn(el) {
     if (!el) return;
     var auto = el.querySelector('[autofocus]');
-    var target = auto ||
-      el.querySelector('.modal-body input:not([disabled]),.modal-body select:not([disabled]),.modal-body textarea:not([disabled])') ||
-      el.querySelector('.modal-foot .primary') ||
-      el.querySelector('.modal-head .close') ||
-      el.querySelector('.modal-card');
+    /* 默认聚焦弹窗容器：不受子元素 visibility 过渡影响，读屏器会播报 aria-labelledby；
+       需要输入的场景（导入、确认框、命名框）随后会自行把焦点移到输入框/主按钮。 */
+    var target = auto || el.querySelector('.modal-card');
+    if (target && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
     if (target) {
       if (!target.hasAttribute('tabindex') && target.classList.contains('modal-card')) target.setAttribute('tabindex', '-1');
       try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (e2) { } }
@@ -1255,7 +1443,13 @@
     if (el.id === 'historyModal') renderHistory();
     if (el.id === 'statsModal') renderStats();
     if (el.id === 'pointsModal') { pointSel = {}; renderPoints(); }
-    if (el.id === 'importModal') { renderImportPreview(); setTimeout(function () { var t = $('#importText'); if (t) t.focus(); }, 60); }
+    if (el.id === 'seatModal') { seatEdit = false; seatSel = null; renderSeatMap(); }
+    if (el.id === 'importModal') {
+      renderImportPreview();
+      var focusImport = function () { var t = $('#importText'); if (t && el.classList.contains('active')) { try { t.focus(); } catch (e) { } } };
+      setTimeout(focusImport, 60);
+      setTimeout(focusImport, 360);
+    }
     setTimeout(function () {
       if (el.classList.contains('active') && !el.contains(document.activeElement)) focusFirstIn(el);
     }, 45);
@@ -1287,7 +1481,9 @@
   window.addEventListener('keydown', function (e) {
     if (e.key !== 'Tab') return;
     var top = openLayers[openLayers.length - 1];
-    if (!top || !top.classList || !top.classList.contains('modal') || !top.classList.contains('active')) return;
+    var isLayer = top && top.classList && (top.classList.contains('modal') ||
+      top.classList.contains('draw-overlay') || top.classList.contains('ten-overlay'));
+    if (!isLayer || !top.classList.contains('active')) return;
     var f = focusables(top);
     if (!f.length) return;
     var first = f[0], last = f[f.length - 1], act = document.activeElement;
@@ -1344,6 +1540,7 @@
       confirmResolve = resolve;
       openModal(m);
       setTimeout(function () { try { ok.focus(); } catch (e) { } }, 50);
+      setTimeout(function () { if (m.classList.contains('active')) { try { ok.focus(); } catch (e) { } } }, 360);
     });
   }
 
@@ -1369,6 +1566,12 @@
         resolve(v === true && input ? input.value.trim() : null);
       };
       openModal(m);
+      var focusAsk = function () {
+        var input = $('#askTextInput');
+        if (!input || !m.classList.contains('active')) return;
+        input.focus(); try { input.select(); } catch (e) { }
+      };
+      setTimeout(focusAsk, 360);
       setTimeout(function () {
         var input = $('#askTextInput');
         if (!input) return;
@@ -1431,6 +1634,14 @@
     for (var i = 0; i < g.length; i++) h = (h * 31 + g.charCodeAt(i)) % 9973;
     return GROUP_PALETTE[h % GROUP_PALETTE.length];
   }
+  /* #rrggbb / #rgb → rgba()，用于座位按分组色着色（不依赖 color-mix） */
+  function rgbaHex(hex, a) {
+    var h = String(hex || '').replace('#', '').trim();
+    if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+    var n = parseInt(h, 16);
+    if (!/^[0-9a-fA-F]{6}$/.test(h) || isNaN(n)) return 'rgba(110,231,255,' + a + ')';
+    return 'rgba(' + ((n >> 16) & 255) + ',' + ((n >> 8) & 255) + ',' + (n & 255) + ',' + a + ')';
+  }
   function renameGroup(from, to) {
     if (!from || !to || from === to) return false;
     if (groups().indexOf(to) >= 0) return false;
@@ -1457,14 +1668,50 @@
     return m + 1;
   }
   function pool() {
-    var arr = state.participants.slice();
-    if (state.settings.mode === 'unique') arr = arr.filter(function (p) { return !p.drawn; });
-    arr = arr.filter(function (p) { return !p.excluded; });
-    if (state.settings.scope === 'group' && state.settings.group !== 'all') {
-      var g = state.settings.group;
-      arr = arr.filter(function (p) { return g === '__none' ? !p.group : p.group === g; });
-    }
-    return arr;
+    return __core__.poolFilter(state.participants, {
+      mode: state.settings.mode,
+      scope: state.settings.scope,
+      group: state.settings.group
+    });
+  }
+  /* 三个候选池共用 pool() 的三层过滤（未抽中 / 未排除 / 分组范围），
+     否则「排除某人」「只看某组」在学号抽、座位号抽、座位抽里会失效 */
+  function poolUidSet() {
+    var set = {}, arr = pool();
+    for (var i = 0; i < arr.length; i++) set[arr[i].uid] = 1;
+    return set;
+  }
+  function poolIds() {
+    var ok = poolUidSet();
+    return state.participants.filter(function (p) { return p.id && ok[p.uid]; });
+  }
+  /* 座位抽取范围：all / 第 N 排 / 第 N 列（1 基），空座天然不在候选里 */
+  function seatRangeOpts() {
+    var S = state.settings;
+    if (S.seatRange === 'row') return { row: Math.max(1, Number(S.seatRangeIdx) || 1) };
+    if (S.seatRange === 'col') return { col: Math.max(1, Number(S.seatRangeIdx) || 1) };
+    return null;
+  }
+  function poolSeats(opts) {
+    var by = participantsByUid(), out = [], ok = poolUidSet();
+    var C = Math.max(1, Number(state.seatmap && state.seatmap.cols) || 1);
+    var row = opts && opts.row, col = opts && opts.col;
+    (state.seatmap && Array.isArray(state.seatmap.grid) ? state.seatmap.grid : []).forEach(function (uid, i) {
+      var p = uid ? by[uid] : null;
+      if (!p || !ok[p.uid]) return;
+      if (row && Math.floor(i / C) + 1 !== row) return;
+      if (col && (i % C) + 1 !== col) return;
+      out.push({ p: p, seat: i, no: Number(state.seatmap.numbers[uid]) || 0 });
+    });
+    return out;
+  }
+  function poolNumbers() {
+    var out = [], ok = poolUidSet();
+    state.participants.forEach(function (p) {
+      var no = seatNoOf(p.uid);
+      if (no >= 1 && ok[p.uid]) out.push({ p: p, no: no, seat: seatIndexOfUid(p.uid) });
+    });
+    return out;
   }
 
   var selected = {};
@@ -1793,6 +2040,17 @@
     renderStageNote();
   }
 
+  /* 四种抽取模式：名字 / 学号 / 座位号 / 座位（滑块顺序） */
+  var DRAW_MODES = ['name', 'id', 'number', 'seat'];
+  function syncDrawModeUI() {
+    var v = Math.max(0, DRAW_MODES.indexOf(state.settings.drawMode || 'name'));
+    var range = $('#drawModeRange');
+    if (range && Number(range.value) !== v) range.value = v;
+    $$('.draw-mode-labels span').forEach(function (el) {
+      el.classList.toggle('active', el.dataset.mode === DRAW_MODES[v]);
+    });
+  }
+
   /* 舞台常驻说明：把当前生效的模式 / 范围 / 批量 / 种子 / 保底写清楚 */
   function renderStageNote() {
     var el = $('#stageNote'); if (!el) return;
@@ -1808,9 +2066,13 @@
     if (S.balance) extra.push(L === 'en' ? 'group-balanced' : '分组等比例');
     if (S.seed) extra.push((L === 'en' ? 'seed #' : '种子 #') + hashStr(String(S.seed)));
     if (S.pity.enabled) extra.push(L === 'en' ? 'pity on' : '保底开启');
+    var drawModeTxt = S.drawMode === 'number' ? (L === 'en' ? 'draw: seat no.' : '抽：座位号')
+      : (S.drawMode === 'seat' ? (L === 'en' ? 'draw: seat' : '抽：座位')
+        : (S.drawMode === 'id' ? (L === 'en' ? 'draw: student ID' : '抽：学号')
+          : (L === 'en' ? 'draw: name' : '抽：名字')));
     el.innerHTML = '<span class="sn-ico">🧷</span><span class="sn-text">' +
       '<span class="sn-tag">' + (L === 'en' ? 'PERSISTENT' : '常驻') + '</span>' +
-      '<b>' + modeTxt + '</b> · ' + (L === 'en' ? 'scope: ' : '范围：') + esc(scopeTxt) +
+      '<b>' + modeTxt + '</b> · ' + drawModeTxt + ' · ' + (L === 'en' ? 'scope: ' : '范围：') + esc(scopeTxt) +
       (extra.length ? ' · ' + extra.join(' · ') : '') +
       '<br>' + (L === 'en'
         ? 'These settings stay in effect until you switch them above.'
@@ -1818,23 +2080,62 @@
   }
 
   function renderLastCard() {
+    var L = lang();
     var card = $('#lastCard'), nm = $('#lastName'), idEl = $('#lastId'), st = $('#lastStar');
+    var srcEl = $('#lastSource'), seatEl = $('#lastSeat'), noEl = $('#lastNo'), metaEl = $('#lastMeta');
     if (!card) return;
     var last = state.last;
+    card.classList.remove('is-id', 'is-seat', 'is-number');
     if (!last) {
       card.classList.remove('has-data');
       if (nm) nm.textContent = '—';
-      if (idEl) { idEl.textContent = lang() === 'en' ? 'Waiting' : '等待开始'; idEl.classList.add('is-empty'); }
+      if (idEl) { idEl.textContent = L === 'en' ? 'Waiting' : '等待开始'; idEl.classList.add('is-empty'); }
       if (st) { st.textContent = ''; st.style.color = ''; }
+      if (srcEl) { srcEl.textContent = ''; srcEl.style.display = 'none'; }
+      if (seatEl) { seatEl.textContent = ''; seatEl.style.display = 'none'; }
+      if (noEl) { noEl.textContent = ''; noEl.style.display = 'none'; }
+      if (metaEl) { metaEl.textContent = ''; metaEl.style.display = 'none'; }
       card.style.removeProperty('--last-color');
       card.style.removeProperty('--last-glow');
       return;
     }
     card.classList.add('has-data');
-    if (nm) nm.textContent = last.name;
+    var src = last.source || 'roster';
+    var curP = participantsByUid()[last.uid];
+    var curSeat = seatIndexOfUid(last.uid);
+    var curNo = seatNoOf(last.uid);
+    if (src === 'id') card.classList.add('is-id');
+    if (src === 'seat') card.classList.add('is-seat');
+    if (src === 'number') card.classList.add('is-number');
+    if (nm) nm.textContent = curP ? curP.name : last.name;
+    if (srcEl) {
+      srcEl.textContent = src === 'id' ? (L === 'en' ? 'ID DRAW' : '学号抽')
+        : (src === 'seat' ? (L === 'en' ? 'SEAT' : '座位抽')
+          : (src === 'number' ? (L === 'en' ? 'SEAT NO.' : '座位号抽') : ''));
+      srcEl.style.display = src === 'roster' ? 'none' : 'inline-flex';
+    }
+    if (seatEl) {
+      if (src === 'seat' && curSeat >= 0) {
+        seatEl.textContent = seatLabel(curSeat);
+        seatEl.style.display = 'block';
+      } else { seatEl.textContent = ''; seatEl.style.display = 'none'; }
+    }
+    if (noEl) {
+      if (src === 'number') {
+        noEl.textContent = curNo ? ('#' + curNo) : '';
+        noEl.style.display = curNo ? 'block' : 'none';
+      } else { noEl.textContent = ''; noEl.style.display = 'none'; }
+    }
     if (idEl) {
-      idEl.textContent = last.id || (lang() === 'en' ? 'NO ID' : '无学号');
-      idEl.classList.toggle('is-empty', !last.id);
+      idEl.textContent = (curP ? curP.id : last.id) || (L === 'en' ? 'NO ID' : '无学号');
+      idEl.classList.toggle('is-empty', !(curP ? curP.id : last.id));
+    }
+    if (metaEl) {
+      var bits = [];
+      bits.push(curNo ? ('#' + curNo) : (L === 'en' ? 'Unnumbered' : '未编号'));
+      bits.push(curSeat >= 0 ? seatLabel(curSeat) : (L === 'en' ? 'No seat' : '未入座'));
+      metaEl.textContent = bits.join(' · ');
+      metaEl.style.display = 'block';
     }
     if (st) {
       st.textContent = stars(last.star);
@@ -1881,6 +2182,15 @@
     renderStage();
     renderRoster();
     renderGroups();
+    var osb = $('#openSeatBtn');
+    if (osb) {
+      var stSeat = seatStats();
+      osb.title = lang() === 'en'
+        ? ('Seated ' + stSeat.seated + ' / ' + stSeat.total + ' · ' + stSeat.unseated + ' unseated')
+        : ('已入座 ' + stSeat.seated + ' / 共 ' + stSeat.total + '，' + stSeat.unseated + ' 人未入座不参与座位抽');
+    }
+    syncDrawModeUI();
+    if ($('#seatModal') && $('#seatModal').classList.contains('active')) renderSeatMap();
   }
 
   function syncAdvFilters() {
@@ -2025,14 +2335,18 @@
     o.className = 'draw-overlay ' + animClass();
     void o.offsetWidth;
     o.classList.add('active');
+    o.setAttribute('aria-hidden', 'false');
     var sk = $('#skipDrawBtn'); if (sk) sk.classList.add('active');
     markOpen(o);
+    try { o.setAttribute('tabindex', '-1'); o.focus({ preventScroll: true }); } catch (e) { }
   }
   function hideDrawOverlay() {
     var o = $('#drawOverlay'); if (!o) return;
     o.classList.remove('active');
+    o.setAttribute('aria-hidden', 'true');
     var sk = $('#skipDrawBtn'); if (sk) sk.classList.remove('active');
     markClosed(o);
+    try { var b = $('#drawBtn'); if (b && !anyLayerOpen()) b.focus({ preventScroll: true }); } catch (e) { }
   }
   function updateTenTitle() {
     var sub = $('#tenTitleSub'); if (!sub) return;
@@ -2047,14 +2361,17 @@
     o.className = 'ten-overlay ' + animClass();
     void o.offsetWidth;
     o.classList.add('active');
+    o.setAttribute('aria-hidden', 'false');
     updateTenTitle();
     var sk = $('#skipTenBtn'); if (sk) sk.classList.add('active');
     markOpen(o);
+    try { o.setAttribute('tabindex', '-1'); o.focus({ preventScroll: true }); } catch (e) { }
     tenOpenedAt = Date.now();
   }
   function hideTenOverlay() {
     var o = $('#tenOverlay'); if (!o) return;
     o.classList.remove('active');
+    o.setAttribute('aria-hidden', 'true');
     var sk = $('#skipTenBtn'); if (sk) sk.classList.remove('active');
     tenState.open = false;
     busy = false;
@@ -2079,38 +2396,250 @@
     return true;
   }
 
-  async function drawSingle() {
+  /* ---------------- 座位抽签演出：聚光灯巡游 / 十连依次点亮 ---------------- */
+  var seatShow = { running: false, skip: false, popAt: 0 };
+  var seatTempHits = {};        /* 十连临时点亮：只存 uid，不写入 state，不持久化 */
+  var seatFxClass = '';         /* 'fx-4' / 'fx-5'：座位舞台的稀有度氛围 */
+  function clearSeatHits() { seatTempHits = {}; seatFxClass = ''; }
+  function delay(ms) {
+    return new Promise(function (r) { setTimeout(r, Math.max(0, Number(ms) || 0)); });
+  }
+  function prefersReduce() {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+  }
+  /* 演出降级：系统「减少动态效果」/ 低配设备 / low-spec 类 */
+  function seatFxLite() {
+    return prefersReduce() || LOW_END || document.body.classList.contains('low-spec');
+  }
+  function seatElByCell(cell) {
+    return document.querySelector('#seatBody .seat[data-seat="' + cell + '"]');
+  }
+  /* 落点：座位升起 + 星级光效 */
+  function seatLand(seatIdx, star) {
+    var stage = $('#seatStage'), el = seatElByCell(seatIdx);
+    if (el) {
+      el.classList.add('hit');
+      if (star >= 4) el.classList.add('hit-' + star);
+      try { el.scrollIntoView({ block: 'center', behavior: seatFxLite() ? 'auto' : 'smooth' }); } catch (e) { }
+    }
+    if (star >= 4) { seatFxClass = 'fx-' + star; if (stage) stage.classList.add(seatFxClass); }
+    return el;
+  }
+  function seatStagePop(winEl, p, seatIdx, star) {
+    var stage = $('#seatStage');
+    if (!stage || !winEl) return;
+    var old = stage.querySelector('.seat-winner-pop');
+    if (old) old.parentNode.removeChild(old);
+    var no = seatNoOf(p.uid);
+    var pop = document.createElement('div');
+    pop.className = 'seat-winner-pop' + (star >= 4 ? ' pop-' + star : '');
+    pop.innerHTML = '<b>' + esc(p.name) + '</b>' +
+      (star ? '<em class="pop-stars" style="--sc:' + (STAR_COLORS[star] || '#9aa5c4') + '">' + stars(star) + '</em>' : '') +
+      '<span>' + esc(seatLabel(seatIdx)) + (no ? ' · #' + no : '') + '</span>' +
+      '<i>' + (star === 5 ? (lang() === 'en' ? 'FIVE STAR' : '五 星 出 货')
+        : (star === 4 ? (lang() === 'en' ? 'FOUR STAR' : '四 星')
+          : (lang() === 'en' ? 'Seat drawn' : '座位已抽中'))) + '</i>';
+    stage.appendChild(pop);
+    seatShow.popAt = Date.now();
+  }
+  function seatSfx(star) {
+    Sfx.play(star === 5 ? 'five' : (star === 4 ? 'success' : 'result'), star === 5 ? 1 : 0.9);
+  }
+  /* 单抽座位：巡游（70→320ms 减速）→ 落点升起 → 姓名 + 星级；lite 模式只落点一次 */
+  async function drawSeatShow(winner, seatIdx, star) {
+    var lite = seatFxLite();
+    seatEdit = false; seatSel = null;
+    openModal($('#seatModal'));
+    renderSeatMap();
+    var stage = $('#seatStage');
+    if (!lite) await delay(spd(320));
+    var cells = [].slice.call(document.querySelectorAll('#seatBody .seat'));
+    if (!cells.length || seatIdx < 0) return;
+    if (!lite) {
+      var path = cells.filter(function (el) { return Number(el.dataset.seat) !== seatIdx; });
+      for (var i = path.length - 1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i + 1));
+        var t = path[i]; path[i] = path[j]; path[j] = t;
+      }
+      path = path.slice(0, Math.min(path.length, 26));
+      seatShow.running = true;
+      seatShow.skip = false;
+      var onSkip = function () { seatShow.skip = true; };
+      if (stage) { stage.classList.add('skippable'); stage.addEventListener('pointerdown', onSkip); }
+      var hint = stage && stage.querySelector('.seat-skip-hint');
+      if (stage && !hint) {
+        hint = document.createElement('div');
+        hint.className = 'seat-skip-hint';
+        hint.textContent = lang() === 'en' ? 'Tap to skip' : '点击可跳过';
+        stage.appendChild(hint);
+      }
+      var budget = Math.min(2300, 900 + cells.length * 45);
+      var elapsed = 0;
+      for (var k = 0; k < path.length; k++) {
+        if (seatShow.skip) break;
+        var el = path[k];
+        el.classList.add('spot');
+        Sfx.play('tick', 0.34);
+        var frac = Math.min(1, elapsed / budget);
+        var step = 70 + (320 - 70) * frac * frac;   // 70 → 320ms 减速
+        await delay(spd(step));
+        el.classList.remove('spot');
+        elapsed += step;
+      }
+      if (stage) {
+        stage.removeEventListener('pointerdown', onSkip);
+        stage.classList.remove('skippable');
+        if (hint && hint.parentNode) hint.parentNode.removeChild(hint);
+      }
+      seatShow.running = false;
+    }
+    var winEl = seatLand(seatIdx, star);
+    seatSfx(star);
+    seatStagePop(winEl, winner, seatIdx, star);
+    // 停留：lite ≤160ms；正常按速度缩放但至少 400ms
+    await delay(lite ? 90 : Math.max(400, spd(seatShow.skip ? 700 : 1500)));
+    if (state.settings.seatStay === false) { closeEl($('#seatModal')); await delay(180); }
+  }
+
+  /* 十连座位：先开座位图，再按抽取顺序依次点亮 10 个座位（卡堆随后作为第二层信息） */
+  async function seatTenShow(results) {
+    var items = (results || []).filter(function (r) { return r && r.seat != null && Number(r.seat) >= 0; });
+    if (!items.length) return;
+    var lite = seatFxLite();
+    seatEdit = false; seatSel = null;
+    openModal($('#seatModal'));
+    renderSeatMap();
+    if (!lite) await delay(spd(240));
+    seatShow.running = true;
+    seatShow.skip = false;
+    var stage = $('#seatStage');
+    var onSkip = function () { seatShow.skip = true; };
+    if (stage) { stage.classList.add('skippable'); stage.addEventListener('pointerdown', onSkip); }
+    var hint = stage && stage.querySelector('.seat-skip-hint');
+    if (stage && !hint) {
+      hint = document.createElement('div');
+      hint.className = 'seat-skip-hint';
+      hint.textContent = lang() === 'en' ? 'Tap to skip' : '点击可跳过';
+      stage.appendChild(hint);
+    }
+    for (var i = 0; i < items.length; i++) {
+      if (!lite && seatShow.skip) break;
+      var el = seatElByCell(items[i].seat);
+      if (el) {
+        el.classList.add('hit');
+        if (items[i].star >= 4) el.classList.add('hit-' + items[i].star);
+      }
+      if (!lite) Sfx.play('tick', 0.4);
+      if (!lite) await delay(spd(150));
+    }
+    items.forEach(function (r) { if (r.p && r.p.uid) seatTempHits[r.p.uid] = 1; });
+    var best = 0;
+    items.forEach(function (r) { if (r.star > best) best = r.star; });
+    if (best >= 4) { seatFxClass = 'fx-' + best; if (stage) stage.classList.add(seatFxClass); }
+    if (stage) {
+      stage.removeEventListener('pointerdown', onSkip);
+      stage.classList.remove('skippable');
+      if (hint && hint.parentNode) hint.parentNode.removeChild(hint);
+    }
+    seatShow.running = false;
+    if (!lite) seatSfx(best || 3);
+  }
+
+  async function drawSingle(source) {
     if (busy) return;
+    var mode = source || state.settings.drawMode || 'name';
+    if (mode === 'roster') mode = 'name';
+    var src = mode === 'seat' ? 'seat' : (mode === 'number' ? 'number' : (mode === 'id' ? 'id' : 'roster'));
     if (!precheck()) return;
-    var cand = pool();
+    var cand;
+    if (src === 'number') cand = poolNumbers();
+    else if (src === 'seat') cand = poolSeats(seatRangeOpts());
+    else if (src === 'id') cand = poolIds();
+    else cand = pool();
     if (!cand.length) {
-      toast(state.settings.mode === 'unique'
+      if (src === 'id') toast(lang() === 'en' ? 'No participants with a student ID' : '没有带学号的学生可抽', 'err');
+      else if (src === 'number') toast(lang() === 'en' ? 'No numbered seats yet — use “Auto number” in the seat editor' : '还没有座位号，请先在座位编辑模式点「按拼音自动编号」', 'err');
+      else if (src === 'seat') toast(lang() === 'en' ? 'No seats yet — add participants or open the seat map' : '还没有座位，请先打开座位表', 'err');
+      else toast(state.settings.mode === 'unique'
         ? (lang() === 'en' ? 'Pool is empty — return participants or switch to repeatable' : '候选池已抽完，可在名单中「放回」，或切换到可重复模式')
         : (lang() === 'en' ? 'No one in the selected group' : '当前分组没有可抽取的人'), 'err');
       return;
     }
+    var entries = cand.map(function (x) { return x && x.p ? x : { p: x }; });
     Sfx.ensure();
     busy = true;
     pushUndo();
     startSeed();
+    // 座位模式支持一次抽多座（count > 1 时走独立分支，单座仍沿用原来的随机路径以保证种子结果不变）
+    if (src === 'seat') {
+      var seatN = Math.max(1, Math.min(10, Number(state.settings.seatCount) || 1));
+      if (seatN > 1 && entries.length) {
+        var picksM = shuffle(entries.slice()).slice(0, Math.min(seatN, entries.length));
+        var resultsM = picksM.map(function (x) {
+          return { p: x.p, star: rollStar(), source: 'seat', seat: x.seat, no: x.no };
+        });
+        var popNoticeM = pityNotice;
+        await seatTenShow(resultsM);
+        registerDraw(resultsM, popNoticeM);
+        busy = false;
+        flushPityNotice();
+        if (Speech && Speech.announceSingle && resultsM.length === 1) Speech.announceSingle(resultsM[0].p, resultsM[0].star, 'seat', resultsM[0].seat, resultsM[0].no);
+        return;
+      }
+    }
     var star = rollStar();
-    var winner = cand[Math.floor(rnd() * cand.length)];
+    var pick = entries[Math.floor(rnd() * entries.length)];
+    var winner = pick.p || pick;
+    var seatIdx = pick.seat != null ? pick.seat : seatIndexOfUid(winner.uid);
+    var seatNo = Number(pick.no) || seatNoOf(winner.uid);
+
+    // 座位抽：直接进座位表做聚光灯巡游，不再走中央翻牌遮罩
+    if (src === 'seat' && seatIdx >= 0) {
+      var popNotice = pityNotice;
+      await drawSeatShow(winner, seatIdx, star);
+      registerDraw([{ p: winner, star: star, source: src, seat: seatIdx, no: seatNo }], popNotice);
+      busy = false;
+      flushPityNotice();
+      if (Speech && Speech.announceSingle) Speech.announceSingle(winner, star, src, seatIdx, seatNo);
+      // 停留在座位表时，registerDraw 会重绘网格，这里把姓名/星级浮层补回来
+      if ($('#seatModal').classList.contains('active')) {
+        var popEl = seatElByCell(seatIdx);
+        if (popEl) seatStagePop(popEl, winner, seatIdx, star);
+      }
+      var lc = $('#lastCard');
+      if (lc) { lc.classList.add('flash'); setTimeout(function () { lc.classList.remove('flash'); }, 900); }
+      return;
+    }
 
     var card = $('#rollCard'), nm = $('#rollName'), idEl = $('#rollId'), stEl = $('#rollStar'), hint = $('#drawHint');
     var ttlEl = $('#rollTitle');
     showDrawOverlay();
+    var ov = $('#drawOverlay');
+    if (ov) {
+      ov.classList.remove('source-id', 'source-seat', 'source-number');
+      if (src !== 'roster') ov.classList.add('source-' + src);
+    }
     if (card) { card.classList.remove('winner'); card.classList.add('rolling'); }
     if (stEl) stEl.textContent = '';
     if (ttlEl) { ttlEl.textContent = ''; ttlEl.classList.remove('on'); }
-    if (hint) hint.textContent = lang() === 'en' ? 'Drawing…' : '正在抽选…';
+    if (hint) hint.textContent = src === 'id'
+      ? (lang() === 'en' ? 'Drawing a student ID…' : '正在抽取学号…')
+      : (src === 'number'
+        ? (lang() === 'en' ? 'Drawing a seat number…' : '正在抽取序号…')
+        : (src === 'seat' ? (lang() === 'en' ? 'Drawing a seat…' : '正在抽取座位…') : (lang() === 'en' ? 'Drawing…' : '正在抽选…')));
     startTicks(78);
 
     var i = 0;
     var cyc = setInterval(function () {
-      var p = cand[(i++) % cand.length];
+      var ent = entries[(i++) % entries.length];
+      var p = ent.p;
       if (!nm) return;
       nm.textContent = p.name;
-      if (idEl) { idEl.textContent = p.id || '—'; idEl.classList.toggle('is-empty', !p.id); }
+      if (idEl) {
+        var tmp = src === 'id' ? (p.id || '—') : (src === 'number' ? ('#' + (ent.no || '—')) : '—');
+        idEl.textContent = tmp;
+        idEl.classList.toggle('is-empty', !tmp || tmp === '—');
+      }
       nm.classList.remove('anim'); void nm.offsetWidth; nm.classList.add('anim');
     }, 72);
 
@@ -2118,7 +2647,13 @@
     clearInterval(cyc); stopTicks();
     if (card) { card.classList.remove('rolling'); card.classList.add('winner'); }
     if (nm) nm.textContent = winner.name;
-    if (idEl) { idEl.textContent = winner.id || '—'; idEl.classList.toggle('is-empty', !winner.id); }
+    if (idEl) {
+      if (src === 'id') idEl.textContent = winner.id || '—';
+      else if (src === 'number') idEl.textContent = '#' + (seatNo || '—');
+      else if (src === 'seat') idEl.textContent = seatLabel(seatIdx);
+      else idEl.textContent = winner.id || '—';
+      idEl.classList.toggle('is-empty', src === 'id' ? !winner.id : (src === 'number' ? !seatNo : (src === 'seat' ? false : !winner.id)));
+    }
     if (stEl) {
       stEl.style.setProperty('--star-color', STAR_COLORS[star]);
       stEl.textContent = stars(star);
@@ -2128,7 +2663,13 @@
       ttlEl.textContent = ttlNow ? (ttlNow.ico + ' ' + (lang() === 'en' ? ttlNow.en : ttlNow.zh)) : '';
       ttlEl.classList.toggle('on', !!ttlNow);
     }
-    if (hint) hint.textContent = star === 5 ? (lang() === 'en' ? '★ FIVE STAR ★' : '★ 五星出货 ★') : (lang() === 'en' ? 'Done' : '抽选完成');
+    if (hint) hint.textContent = src === 'id'
+      ? (lang() === 'en' ? 'Student ID drawn' : '学号抽取完成')
+      : (src === 'number'
+        ? (lang() === 'en' ? 'Seat number drawn' : '序号抽取完成')
+        : (src === 'seat'
+          ? (lang() === 'en' ? 'Seat drawn' : '座位抽取完成')
+          : (star === 5 ? (lang() === 'en' ? '★ FIVE STAR ★' : '★ 五星出货 ★') : (lang() === 'en' ? 'Done' : '抽选完成'))));
     // 稀有度演出：5★ 光柱/特写/压暗；4★ 紫色脉冲/轻微推镜；1–3★ 维持现状
     var drawOv = $('#drawOverlay');
     if (drawOv) {
@@ -2139,10 +2680,10 @@
     await waitSkip(spd(skipped ? 160 : (star === 5 ? 1450 : 1150)));
     hideDrawOverlay();
 
-    registerDraw([{ p: winner, star: star }], pityNotice);
+    registerDraw([{ p: winner, star: star, source: src, seat: seatIdx, no: seatNo }], pityNotice);
     busy = false;
     flushPityNotice();
-    if (Speech && Speech.announceSingle) Speech.announceSingle(winner, star);
+    if (Speech && Speech.announceSingle) Speech.announceSingle(winner, star, src, seatIdx, seatNo);
   }
 
   /* 十连展示：卡堆模式 —— 屏幕一次只显示一张牌；当前牌展示完成后移到堆尾，继续展示下一张未展示过的牌 */
@@ -2152,6 +2693,9 @@
   function tenCardHtml(it, idx, cls, extraStyle) {
     var nm = it.name || (it.p && it.p.name) || '';
     var nid = it.id || (it.p && it.p.id) || '';
+    var sub = it.source === 'seat' && it.seat != null ? seatLabel(it.seat)
+      : (it.source === 'number' && it.no ? '#' + it.no : (nid || (lang() === 'en' ? 'NO ID' : '无学号')));
+    if (it.source === 'id' && nid) sub = nid;
     var sc = STAR_COLORS[it.star] || '#9aa5c4';
     var sg = STAR_GLOW[it.star] || 'rgba(154,165,196,.3)';
     var st = '--sc:' + sc + ';--sg:' + sg + (extraStyle ? ';' + extraStyle : '');
@@ -2162,8 +2706,7 @@
       '<div class="ten-stars">' + stars(it.star) + '</div>' +
       '<div class="ten-name">' + esc(nm) + '</div>' +
       '<span class="tc-line" aria-hidden="true"></span>' +
-      '<div class="ten-id' + (nid ? '' : ' is-empty') + '">' +
-      esc(nid || (lang() === 'en' ? 'NO ID' : '无学号')) + '</div>' +
+      '<div class="ten-id' + (nid ? '' : ' is-empty') + '">' + esc(sub) + '</div>' +
       '</div>';
   }
 
@@ -2316,9 +2859,18 @@
   async function drawTen() {
     if (busy) return;
     if (!precheck()) return;
-    var cand = pool();
+    var mode = state.settings.drawMode || 'name';
+    var src = mode === 'seat' ? 'seat' : (mode === 'number' ? 'number' : (mode === 'id' ? 'id' : 'roster'));
+    var cand;
+    if (src === 'seat') cand = poolSeats(seatRangeOpts());
+    else if (src === 'number') cand = poolNumbers();
+    else if (src === 'id') cand = poolIds().map(function (p) { return { p: p, star: 0 }; });
+    else cand = pool().map(function (p) { return { p: p, star: 0 }; });
     if (!cand.length) {
-      toast(state.settings.mode === 'unique'
+      if (src === 'seat') toast(lang() === 'en' ? 'No seats left to draw' : '没有可抽的座位（可能都已抽过或已排除）', 'err');
+      else if (src === 'number') toast(lang() === 'en' ? 'No seat numbers left — use Auto number' : '没有可抽的座位号，请先在座位编辑模式自动编号', 'err');
+      else if (src === 'id') toast(lang() === 'en' ? 'No participants with a student ID' : '没有带学号的学生可抽', 'err');
+      else toast(state.settings.mode === 'unique'
         ? (lang() === 'en' ? 'Pool is empty — return participants or switch to repeatable' : '候选池已抽完，可在名单中「放回」，或切换到可重复模式')
         : (lang() === 'en' ? 'No one in the selected group' : '当前分组没有可抽取的人'), 'err');
       return;
@@ -2329,11 +2881,18 @@
     startSeed();
     var want = Math.max(1, Math.min(50, Number(state.settings.pickCount) || 10));
     var count = Math.min(want, cand.length);
-    if (state.settings.mode === 'unique' && cand.length < want) {
+    if (src === 'roster' && state.settings.mode === 'unique' && cand.length < want) {
       toast(lang() === 'en' ? ('Only ' + cand.length + ' left — drawing ' + count) : ('候选池只剩 ' + cand.length + ' 人，本次抽取 ' + count + ' 人'), 'ok');
     }
-    var picks = state.settings.balance ? pickBalanced(cand.slice(), count) : shuffle(cand.slice()).slice(0, count);
-    var results = picks.map(function (p) { return { p: p, star: rollStar() }; });
+    var picks;
+    if (src === 'roster') {
+      var people = cand.map(function (x) { return x.p; });
+      picks = state.settings.balance ? pickBalanced(people.slice(), count) : shuffle(people.slice()).slice(0, count);
+      picks = picks.map(function (p) { return { p: p, source: 'roster' }; });
+    } else {
+      picks = shuffle(cand.slice()).slice(0, count);
+    }
+    var results = picks.map(function (x) { return { p: x.p, star: rollStar(), source: src, seat: x.seat, no: x.no }; });
 
     var P = state.settings.pity;
     if (P.enabled && P.tenFour) {
@@ -2346,6 +2905,19 @@
       }
     }
 
+    if (src === 'seat') {
+      // 十连座位：先开座位图依次点亮，卡堆作为第二层信息叠加在上面
+      await seatTenShow(results);
+      renderTenCards(results);
+      showTenOverlay();
+      tenState.open = true;
+      Sfx.play('ten', 1);
+      registerDraw(results, pityNotice);
+      busy = false;
+      tenAnnounced = false;
+      flushPityNotice();
+      return;
+    }
     renderTenCards(results);
     showTenOverlay();
     tenState.open = true;
@@ -2365,18 +2937,30 @@
     var seedRaw = state.settings.seed ? String(state.settings.seed).slice(0, 40) : '';
     items.forEach(function (it) {
       var p = it.p;
+      var src = it.source || 'roster';
       state.drawIndex = (state.drawIndex || 0) + 1;
       p.count = (Number(p.count) || 0) + 1;
+      // 不重复模式：无论从名字 / 学号 / 座位号 / 座位抽中，都标记为已抽中，
+      // 这样四个池共享同一份「已抽中」状态，跨模式也不会重复抽到同一人
       if (mode === 'unique') { p.drawn = true; p.drawnAt = now.getTime(); }
       state.history.push({
         index: state.drawIndex, uid: p.uid, name: p.name, id: p.id || '', group: p.group || '',
         star: it.star, ts: now.getTime(), time: hhmmss(now), batchId: batchId, mode: mode,
+        source: src, seat: (it.seat == null ? null : it.seat),
+        no: (it.no ? Number(it.no) : seatNoOf(p.uid)) || 0,
+        seatLabel: (it.seat == null ? '' : seatLabel(it.seat)),
         seedHash: seedTag, seedText: seedRaw, pity: it.pity || pityTag || ''
       });
     });
     var best = items[0];
     items.forEach(function (it) { if (it.star > best.star) best = it; });
-    state.last = { name: best.p.name, id: best.p.id || '', star: best.star, uid: best.p.uid, group: best.p.group || '', ts: now.getTime(), seedHash: seedTag };
+    state.last = {
+      name: best.p.name, id: best.p.id || '', star: best.star, uid: best.p.uid, group: best.p.group || '',
+      ts: now.getTime(), seedHash: seedTag,
+      source: best.source || 'roster', seat: (best.seat == null ? null : best.seat),
+      no: (best.no ? Number(best.no) : seatNoOf(best.p.uid)) || 0,
+      seatLabel: (best.seat == null ? '' : seatLabel(best.seat))
+    };
     logAction('draw', ((items.length > 1 ? '批量(' + items.length + ')：' : '单抽：')) + items.map(function (it) { return it.p.name + ' ' + stars(it.star); }).join(' / '));
     save();
     renderAll();
@@ -2419,7 +3003,16 @@
     });
     var kinds = {};
     state.logs.forEach(function (l) { kinds[l.kind] = (kinds[l.kind] || 0) + 1; });
+    // 座位维度：座位抽次数 + 覆盖率（被抽过的座位 / 已入座座位）
+    var seatDraws = state.history.filter(function (h) { return h.source === 'seat' && h.seat != null; }).length;
+    var seatMap = state.seatmap || {};
+    var seatRows = Math.max(1, Number(seatMap.rows) || 1);
+    var seatCols = Math.max(1, Number(seatMap.cols) || 1);
+    var heat = __core__.seatHeat(state.history, seatRows, seatCols);
+    var seated = __core__.seatOccupiedCount(seatMap.grid || [], state.participants.map(function (p) { return p.uid; }));
+    var seatCoverage = seated ? Math.min(1, heat.covered / seated) : 0;
     return {
+      seatDraws: seatDraws, seatCoverage: seatCoverage, seatCovered: heat.covered, seatSeated: seated,
       total: total, c5: c5, c4: sumObj[4], tenBatches: tenBatches, batches: batches.length,
       maxCount: maxCount, roster: roster, left: left, bestStar: bestStar,
       starCounts: sumObj, repeatDraws: repeatDraws,
@@ -2470,6 +3063,17 @@
       clearTimeout(pop._t);
       pop._t = setTimeout(function () { pop.classList.remove('on'); }, 2800);
     }, delay || 0);
+  }
+
+  /* 静默补录：导入备份/历史后，把已达成的成就直接点亮（不弹窗、不刷屏） */
+  function syncAchievementsSilent() {
+    var st = achievementStats(), changed = false;
+    ACHV.forEach(function (a) {
+      var ok = false;
+      try { ok = !!a.test(st); } catch (e) { ok = false; }
+      if (ok && !state.achv[a.id]) { state.achv[a.id] = Date.now(); changed = true; }
+    });
+    if (changed) save();
   }
 
   function checkAchievements() {
@@ -2541,7 +3145,10 @@
           '<span class="hist-no">' + h.index + '</span>' +
           '<div class="hist-main"><b>' + esc(h.name) + '</b>' +
           '<span class="' + (h.id ? '' : 'is-empty') + '">' + (h.id ? esc(h.id) : (lang() === 'en' ? 'NO ID' : '无学号')) + '</span>' +
-          (h.pity ? '<span class="hist-pity">' + (lang() === 'en' ? 'PITY' : '保底') + '</span>' : '') + '</div>' +
+          (h.pity ? '<span class="hist-pity">' + (lang() === 'en' ? 'PITY' : '保底') + '</span>' : '') +
+          (h.source === 'id' ? '<span class="hist-src">' + (lang() === 'en' ? 'ID' : '学号') + '</span>' :
+            (h.source === 'number' ? '<span class="hist-src">' + (h.no ? '#' + h.no : (lang() === 'en' ? 'NO.' : '序号')) + '</span>' :
+            (h.source === 'seat' ? '<span class="hist-src">' + (h.seatLabel || (h.seat != null ? esc(seatLabel(h.seat)) : (lang() === 'en' ? 'SEAT' : '座位'))) + '</span>' : ''))) + '</div>' +
           '<span class="hist-stars" style="color:' + (STAR_COLORS[h.star] || '') + '">' + stars(h.star) + '</span>' +
           '<span class="hist-time">' + esc(h.time || '') + '</span>' +
           '</div>';
@@ -3258,6 +3865,7 @@
         drawn: false, drawnAt: 0, order: order++, excluded: false, count: 0
       });
     });
+    syncSeatmap();
   }
 
   function readFileText(file) {
@@ -3276,6 +3884,10 @@
     { id: 'ten', cat: 'novice', ico: '🔟', zh: '十连体验', en: 'Ten pull', test: function (s) { return s.tenBatches >= 1; } },
     { id: 'five', cat: 'novice', ico: '👑', zh: '五星出货', en: 'Five star', test: function (s) { return s.c5 >= 1; } },
     { id: 'roster20', cat: 'novice', ico: '📋', zh: '建好名单', en: 'Roster ready', test: function (s) { return s.roster >= 20; } },
+    /* 座位 */
+    { id: 'seat1', cat: 'novice', ico: '🪑', zh: '首次抽座位', en: 'First seat draw', test: function (s) { return s.seatDraws >= 1; } },
+    { id: 'seat20', cat: 'growth', ico: '🎟', zh: '座位抽 20 次', en: '20 seat draws', test: function (s) { return s.seatDraws >= 20; } },
+    { id: 'seatcover', cat: 'collect', ico: '🗺', zh: '座位全覆盖', en: 'Seat coverage', test: function (s) { return s.seatSeated >= 6 && s.seatCoverage >= 0.9; } },
     /* 成长 */
     { id: 'batch10', cat: 'growth', ico: '📚', zh: '十次抽取', en: '10 batches', test: function (s) { return s.batches >= 10; } },
     { id: 'batch50', cat: 'growth', ico: '📚', zh: '五十次抽取', en: '50 batches', test: function (s) { return s.batches >= 50; } },
@@ -3730,6 +4342,640 @@
     }
   }
 
+  /* ---------------- 座位表：渲染 / 编辑 / 拖拽 ---------------- */
+  var seatEdit = false, seatSel = null;
+  function isSeatFlat() {
+    var v = state.settings.seatFlat;
+    return (v === true || v === false) ? v : LOW_END;
+  }
+  function seatShort(i) {
+    var C = Math.max(1, Number(state.seatmap.cols) || 1);
+    return (Math.floor(i / C) + 1) + '-' + (i % C + 1);
+  }
+  function seatStats() {
+    var by = participantsByUid(), numbered = 0;
+    var grid = (state.seatmap && state.seatmap.grid) || [];
+    var seated = __core__.seatOccupiedCount(grid, state.participants.map(function (p) { return p.uid; }));
+    state.participants.forEach(function (p) { if (seatNoOf(p.uid) >= 1) numbered++; });
+    var total = state.participants.length;
+    var cap = Math.max(1, (Number(state.seatmap.rows) || 1) * (Number(state.seatmap.cols) || 1));
+    return {
+      seated: seated, total: total, unseated: Math.max(0, total - seated),
+      numbered: numbered, unnumbered: Math.max(0, total - numbered),
+      rows: Number(state.seatmap.rows) || 1, cols: Number(state.seatmap.cols) || 1,
+      cap: cap, gaps: Math.max(0, cap - seated)
+    };
+  }
+  /* 座位表下方托盘：未入座 / 已排除成员，点名字可定位到座位 */
+  function seatTrayHtml(L, st, by) {
+    var inGrid = {}, unseated = [], excl = [];
+    (state.seatmap.grid || []).forEach(function (u) { if (u) inGrid[u] = 1; });
+    state.participants.forEach(function (p) {
+      if (!inGrid[p.uid]) unseated.push(p);
+      if (p.excluded) excl.push(p);
+    });
+    if (!unseated.length && !excl.length) return '';
+    var chip = function (p, off) {
+      var no = seatNoOf(p.uid);
+      var c = groupColor(p.group) || '#6ee7ff';
+      return '<button type="button" class="seat-chip' + (off ? ' off' : '') + '" data-chip-uid="' + p.uid +
+        '" style="--chip-c:' + c + '">' + '<i class="chip-dot"></i>' + esc(p.name) +
+        (no ? '<span>#' + no + '</span>' : '') +
+        (off ? '<span class="chip-off">' + (L === 'en' ? 'OFF' : '排除') + '</span>' : '') + '</button>';
+    };
+    var html = '<div class="seat-unseated">';
+    if (unseated.length) {
+      html += '<b>' + (L === 'en' ? 'Unseated ' + unseated.length : '未入座 ' + unseated.length + ' 人') + '</b>' +
+        '<div class="seat-chips">' + unseated.map(function (p) { return chip(p, false); }).join('') + '</div>';
+    }
+    if (excl.length) {
+      html += '<b>' + (L === 'en' ? 'Excluded ' + excl.length : '已排除 ' + excl.length + ' 人') + '</b>' +
+        '<div class="seat-chips">' + excl.map(function (p) { return chip(p, true); }).join('') + '</div>';
+    }
+    return html + '</div>';
+  }
+
+  function renderSeatMap() {
+    var body = $('#seatBody'); if (!body) return;
+    syncSeatmap();
+    var L = lang(), by = participantsByUid(), st = seatStats();
+    var narrow = (window.innerWidth || 1280) <= 720;
+    var flat = isSeatFlat() || st.rows > 8 || st.cols > 12 || narrow;
+    var sm = state.seatmap, grid = sm.grid || [];
+    var lastUid = state.last && state.last.uid ? state.last.uid : '';
+    var hitIdx = lastUid ? seatIndexOfUid(lastUid) : -1;
+    var slotsHtml = '';
+    var firstSeatCell = -1;
+    for (var fc = 0; fc < st.cap; fc++) { if (grid[fc] && by[grid[fc]]) { firstSeatCell = fc; break; } }
+    for (var cell = 0; cell < st.cap; cell++) {
+      var r = Math.floor(cell / st.cols) + 1, c = cell % st.cols + 1;
+      var uid = grid[cell], p = uid ? by[uid] : null;
+      var isHit = p && (cell === hitIdx || seatTempHits[p.uid]);
+      var sel = seatEdit && seatSel === cell;
+      var no = p ? seatNoOf(p.uid) : 0;
+      var isExc = !!(p && p.excluded);
+      var hitStar = (isHit && Number(state.last && state.last.star)) || 0;
+      var seatCls = 'seat' + (p ? ' occupied' : ' empty') + (sel ? ' sel' : '') + (isHit ? ' hit' : '') +
+        (isHit && hitStar >= 4 ? ' hit-' + hitStar : '') + (isExc ? ' excluded' : '');
+      var seatStyle = '';
+      if (p) {
+        var cc = groupColor(p.group) || '#6ee7ff';
+        seatStyle = ' style="--seat-c:' + cc + ';border-color:' + rgbaHex(cc, 0.45) +
+          ';background:linear-gradient(160deg,' + rgbaHex(cc, 0.20) + ',' + rgbaHex(cc, 0.06) + ')"';
+      }
+      var aria = seatLabel(cell) + (p ? (L === 'en' ? ', ' : '，') + p.name +
+        (no ? (L === 'en' ? ', seat no. ' + no : '，座位号 ' + no) : (L === 'en' ? ', unnumbered' : '，未编号')) +
+        (p.group ? (L === 'en' ? ', group ' + p.group : '，' + p.group + ' 组') : '') +
+        (isExc ? (L === 'en' ? ', excluded' : '，已排除') : '')
+        : (L === 'en' ? ', empty slot' : '，空格（非座位）'));
+      // 讲台在舞台下方：逻辑第 1 排必须显示在最下面一行，因此 grid-row 用倒序映射
+      var cssRow = st.rows - r + 1;
+      slotsHtml += '<div class="seat-slot' + (p ? ' occupied' : ' empty') + '" data-cell="' + cell + '" style="grid-row:' + cssRow + ';grid-column:' + c + '"' +
+        (p ? '' : ' data-empty="1"' + (seatEdit ? ' tabindex="-1" role="button" aria-label="' +
+          (L === 'en' ? 'Empty slot — press Enter to move the selected seat here' : '空格，选中座位后按回车可移到这里') + '"' : '')) + '>' +
+        (p ? '<div class="' + seatCls + '" data-seat="' + cell + '" data-uid="' + uid + '" data-cell="' + cell + '"' +
+          ' role="' + (seatEdit ? 'button' : 'group') + '" tabindex="' + (cell === firstSeatCell ? '0' : '-1') + '"' + seatStyle +
+          ' aria-label="' + esc(aria) + '" title="' + esc(aria) + '">' +
+          '<span class="seat-no">' + (no ? '#' + no : (L === 'en' ? '—' : '未编号')) + '</span>' +
+          '<span class="seat-name">' + esc(p.name) + '</span>' +
+          '<span class="seat-pos">' + seatShort(cell) + '</span>' +
+          (isExc ? '<span class="seat-chip">' + (L === 'en' ? 'OFF' : '排除') + '</span>' : '') +
+          '</div>' : '') +
+        '</div>';
+    }
+    var editRules = L === 'en'
+      ? 'The grid always fits the roster but may be larger — extra cells are empty slots (not seats, never drawn). Default is near-square; drag a seat onto another seat to swap, or onto any cell to move, even into its own row/column. Numbers stay with the student.'
+      : '座位数至少覆盖名单人数，行/列可以更大，多出来的格子就是空座（不是座位、不参与抽取）。默认近方阵；可把座位拖到任意格子实现互换或移动，也可独立成列/成行；拖动只改位置，不改座位号。';
+    var S0 = state.settings;
+    var rangeMode = ['all', 'row', 'col'].indexOf(S0.seatRange) >= 0 ? S0.seatRange : 'all';
+    var rangeMax = rangeMode === 'col' ? st.cols : st.rows;
+    var rangeIdx = Math.max(1, Math.min(rangeMax, Number(S0.seatRangeIdx) || 1));
+    var idxOpts = '';
+    for (var ri = 1; ri <= Math.max(1, rangeMax); ri++) {
+      idxOpts += '<option value="' + ri + '"' + (ri === rangeIdx ? ' selected' : '') + '>' + ri + '</option>';
+    }
+    var drawBar = seatEdit ? '' :
+      '<div class="seat-draw-bar">' +
+        '<label>' + (L === 'en' ? 'Range ' : '范围 ') +
+          '<select id="seatRangeMode">' +
+            '<option value="all"' + (rangeMode === 'all' ? ' selected' : '') + '>' + (L === 'en' ? 'All' : '全部') + '</option>' +
+            '<option value="row"' + (rangeMode === 'row' ? ' selected' : '') + '>' + (L === 'en' ? 'Row' : '按排') + '</option>' +
+            '<option value="col"' + (rangeMode === 'col' ? ' selected' : '') + '>' + (L === 'en' ? 'Column' : '按列') + '</option>' +
+          '</select>' +
+        '</label>' +
+        (rangeMode === 'all' ? '' : '<label>' + (L === 'en' ? 'No. ' : '第 ') + '<select id="seatRangeIdx">' + idxOpts + '</select>' +
+          (L === 'en' ? '' : (rangeMode === 'row' ? ' 排' : ' 列')) + '</label>') +
+        '<label>' + (L === 'en' ? 'Count ' : '个数 ') +
+          '<input id="seatCount" type="number" min="1" max="10" value="' + (Math.max(1, Math.min(10, Number(S0.seatCount) || 1))) + '"></label>' +
+        '<label class="seat-stay"><input id="seatStay" type="checkbox"' + (S0.seatStay !== false ? ' checked' : '') + '> ' +
+          (L === 'en' ? 'Stay after draw' : '抽完停留') + '</label>' +
+      '</div>';
+    var layoutBar = seatEdit
+      ? '<div class="seat-layout-bar">' +
+          '<label>' + (L === 'en' ? 'Rows' : '行') + ' <input type="number" id="seatRowsInput" min="1" max="' + seatSideLimit() + '" value="' + st.rows + '"></label>' +
+          '<label>' + (L === 'en' ? 'Cols' : '列') + ' <input type="number" id="seatColsInput" min="1" max="' + seatSideLimit() + '" value="' + st.cols + '"></label>' +
+          '<button type="button" class="mini-btn" id="seatAddRow" title="' + (L === 'en' ? 'Add an empty row' : '加一行空座') + '">+ ' + (L === 'en' ? 'row' : '行') + '</button>' +
+          '<button type="button" class="mini-btn" id="seatAddCol" title="' + (L === 'en' ? 'Add an empty column' : '加一列空座') + '">+ ' + (L === 'en' ? 'col' : '列') + '</button>' +
+          '<button type="button" class="mini-btn" id="seatApplyLayout">' + (L === 'en' ? 'Apply' : '应用布局') + '</button>' +
+          '<button type="button" class="mini-btn" id="seatAutoLayout">' + (L === 'en' ? 'Near-square' : '自动方阵') + '</button>' +
+          '<button type="button" class="mini-btn" id="seatAutoNumber">' + (L === 'en' ? 'Number unnumbered' : '按拼音自动编号') + (st.unnumbered ? ' (' + st.unnumbered + ')' : '') + '</button>' +
+          '<button type="button" class="mini-btn" id="seatImportBtn">' + (L === 'en' ? 'Import Excel' : '导入 Excel') + '</button>' +
+        '</div>' +
+        '<p class="seat-rules">' + esc(editRules) + '</p>'
+      : '';
+    body.innerHTML =
+      '<div class="seat-top">' +
+        '<div class="seat-stats"><b>' + (L === 'en' ? 'Seated ' + st.seated : '已入座 ' + st.seated) + '</b> / ' +
+          (L === 'en' ? ('total ' + st.total + ', ' + st.unseated + ' unseated — not included in seat draw')
+                      : ('共 ' + st.total + '，' + st.unseated + ' 人未入座不参与座位抽')) +
+          ' · <span class="' + (st.unnumbered ? 'seat-warn' : '') + '">' + (L === 'en' ? ('numbered ' + st.numbered + '/' + st.total) : ('已编号 ' + st.numbered + '/' + st.total)) + '</span>' +
+        '</div>' +
+        '<div class="seat-tools">' +
+          '<div class="seg seat-mode-seg" id="seatModeSeg">' +
+            '<button type="button" data-seatmode="draw"' + (!seatEdit ? ' class="active"' : '') + '>' + (L === 'en' ? 'Draw mode' : '抽奖模式') + '</button>' +
+            '<button type="button" data-seatmode="edit"' + (seatEdit ? ' class="active"' : '') + '>' + (L === 'en' ? 'Edit mode' : '编辑模式') + '</button>' +
+          '</div>' +
+          (flat ? '' : '<button type="button" class="mini-btn" id="seatViewReset" title="' + (L === 'en' ? 'Reset camera' : '复位视角') + '">⟲</button>') +
+          '<button type="button" class="mini-btn" id="seatFlatBtn"' +
+            (narrow ? ' disabled title="' + (L === 'en' ? 'Small screen — 2D only' : '窄屏固定 2D，指南针手势请在大屏使用') + '"'
+              : ((st.rows > 8 || st.cols > 12) ? ' disabled title="' + (L === 'en' ? 'Too many rows/columns — 2D is used' : '行/列过多，自动使用 2D') + '"' : '')) + '>' +
+            (narrow ? (L === 'en' ? '2D (small screen)' : '2D（窄屏）') : (flat ? (L === 'en' ? '3D view' : '3D 视图') : (L === 'en' ? '2D view' : '2D 视图'))) + '</button>' +
+        '</div>' +
+      '</div>' +
+      layoutBar + drawBar +
+      '<div class="seat-stage' + (flat ? ' flat' : '') + (seatEdit ? ' editing' : '') + (seatFxClass ? ' ' + seatFxClass : '') + '" id="seatStage" style="--seat-h:' +
+        Math.round(Math.min(520, Math.max(250, st.rows * 68 + 150))) + 'px' + (flat ? '' :
+        ';--seat-rot:' + (Number(state.settings.seatRot) || 34) + 'deg;--seat-rot-z:' + (Number(state.settings.seatRotZ) || 0) + 'deg;--seat-zoom:' + (Number(state.settings.seatZoom) || 1)) + '">' +
+        '<div class="seat-floor" id="seatFloor" style="grid-template-columns:repeat(' + st.cols + ',minmax(0,1fr));min-width:' + (st.cols * 62) + 'px;--seat-cols:' + st.cols + ';--seat-rows:' + st.rows + '">' + slotsHtml + '</div>' +
+      '</div>' +
+      // 讲台放在舞台外面（下方独立一条），避免排数多时被座位压住
+      '<div class="seat-podium">' + (L === 'en' ? 'PODIUM' : '讲 台') + '</div>' +
+      seatTrayHtml(L, st, by) +
+      '<div class="seat-hint">' + (L === 'en'
+        ? ('Grid ' + st.rows + '×' + st.cols + ' · ' + st.seated + ' seats · ' + st.gaps + ' empty slots (not seats)')
+        : ('网格 ' + st.rows + '×' + st.cols + ' · ' + st.seated + ' 个座位 · ' + st.gaps + ' 个空格（不是座位，不参与抽取）')) +
+        (seatEdit
+          ? (L === 'en' ? ' · Drag (or tap a seat then a target) to swap / move. Arrow keys move focus.' : ' · 拖动（或先点座位再点目标）互换/移动；方向键移动焦点。')
+          : (flat ? (L === 'en' ? ' · 2D view (small screen)' : ' · 窄屏自动 2D') : (L === 'en' ? ' · Drag the floor to rotate, scroll to zoom.' : ' · 在地面上拖动可旋转，滚轮缩放。'))) +
+      '</div>';
+    var sd = $('#seatDrawBtn');
+    if (sd) {
+      var inRange = seatEdit ? 0 : poolSeats(seatRangeOpts()).length;
+      sd.style.display = seatEdit ? 'none' : '';
+      sd.disabled = seatEdit || !inRange;
+      sd.textContent = L === 'en' ? 'Draw a seat' : '抽座位';
+      sd.title = seatEdit ? (L === 'en' ? 'Switch to draw mode first' : '请先切回抽奖模式')
+        : (!inRange ? (L === 'en' ? 'No seats in the selected range' : '当前范围内没有可抽的座位') : '');
+    }
+  }
+
+  function moveSeatTo(uid, cell) {
+    if (!uid || !(cell >= 0 && cell < seatStats().cap)) return;
+    var grid = state.seatmap.grid;
+    var old = grid.indexOf(uid);
+    if (old === cell) { seatSel = null; renderSeatMap(); return; }
+    var p = participantsByUid()[uid];
+    if (!p) return;
+    pushUndo();
+    state.seatmap.auto = false;
+    var prev = grid[cell] || null;
+    if (old >= 0) grid[old] = prev;
+    grid[cell] = uid;
+    seatSel = null;
+    save(); renderSeatMap(); renderLastCard();
+    Sfx.play('click', 0.5);
+    toast(p.name + ' → ' + seatLabel(cell), 'ok');
+  }
+
+  function autoNumberSeats() {
+    var L = lang();
+    var un = state.participants.filter(function (p) { return seatNoOf(p.uid) < 1; });
+    if (!un.length) { toast(L === 'en' ? 'Everyone already has a number' : '所有学生都已有序号', 'ok'); return; }
+    var used = {}, free = [], maxUsed = 0;
+    state.participants.forEach(function (p) { var n = seatNoOf(p.uid); if (n) { used[n] = 1; if (n > maxUsed) maxUsed = n; } });
+    // 只填空号：优先补 1..N 中的空位；若号段已被占满则顺延，绝不覆盖已有编号
+    var top = Math.max(state.participants.length, maxUsed) + un.length + 1;
+    for (var n = 1; n <= top && free.length < un.length; n++) if (!used[n]) free.push(n);
+    if (!free.length) { toast(L === 'en' ? 'No free numbers' : '没有可用序号', 'err'); return; }
+    un.sort(function (a, b) {
+      var pa = pyOf(a.name), pb = pyOf(b.name);
+      return pa === pb ? a.name.localeCompare(b.name, 'zh-Hans-CN') || a.order - b.order : (pa < pb ? -1 : 1);
+    });
+    pushUndo();
+    un.forEach(function (p, i) { if (free[i] != null) state.seatmap.numbers[p.uid] = free[i]; });
+    save(); renderSeatMap(); renderLastCard();
+    toast(L === 'en' ? ('Numbered ' + un.length + ' unnumbered students by pinyin') : ('已按姓名首字母为 ' + un.length + ' 人编号，原有编号保持不变'), 'ok');
+  }
+
+  function applySeatLayout(rows, cols) {
+    var L = lang();
+    var N = state.participants.length;
+    rows = Math.round(Number(rows)); cols = Math.round(Number(cols));
+    var lim = seatSideLimit();
+    if (!(rows >= 1 && cols >= 1) || rows > lim || cols > lim) {
+      toast(L === 'en' ? ('Rows/columns must be 1–' + lim) : ('行/列必须在 1–' + lim + ' 之间'), 'err');
+      return;
+    }
+    if (rows * cols < N) {
+      toast(L === 'en' ? ('Grid too small: ' + rows + '×' + cols + ' < ' + N + ' seats') : ('网格太小：' + rows + '×' + cols + ' 容不下 ' + N + ' 个座位'), 'err');
+      return;
+    }
+    pushUndo();
+    var sm = state.seatmap;
+    var ordered = seatOrder(participantsByUid(), sm.grid);
+    sm.auto = false;
+    sm.rows = rows; sm.cols = cols;
+    sm.grid = new Array(rows * cols).fill(null);
+    ordered.forEach(function (p, i) { if (i < sm.grid.length) sm.grid[i] = p.uid; });
+    syncSeatmap();
+    save(); renderSeatMap(); renderLastCard();
+    toast(L === 'en' ? ('Layout ' + rows + '×' + cols) : ('布局已设为 ' + rows + '×' + cols), 'ok');
+  }
+
+  function autoLayoutSeats() {
+    pushUndo();
+    state.seatmap.auto = true;
+    syncSeatmap({ force: true });
+    save(); renderSeatMap(); renderLastCard();
+    toast(lang() === 'en' ? 'Near-square layout restored' : '已恢复近方阵布局', 'ok');
+  }
+
+  function seatClick(cell) {
+    if (!seatEdit) return;
+    var grid = state.seatmap.grid;
+    if (seatSel === cell) { seatSel = null; renderSeatMap(); return; }
+    if (seatSel != null && grid[seatSel]) { moveSeatTo(grid[seatSel], cell); return; }
+    if (grid[cell]) { seatSel = cell; renderSeatMap(); }
+    else toast(lang() === 'en' ? 'Pick a seat first, then an empty slot' : '请先点一个有人的座位，再点空格移动', 'err');
+  }
+
+  /* 加一行 / 一列空座（行/列可大于人数，多出来就是空座） */
+  function addSeatLine(dir) {
+    var L = lang(), st = seatStats(), lim = seatSideLimit();
+    var rows = st.rows + (dir === 'row' ? 1 : 0);
+    var cols = st.cols + (dir === 'col' ? 1 : 0);
+    if (rows > lim || cols > lim) {
+      toast(L === 'en' ? ('Max ' + lim + ' per side') : ('单边最多 ' + lim + ' 格'), 'err');
+      return;
+    }
+    pushUndo();
+    var sm = state.seatmap, oldCols = st.cols;
+    var grid = new Array(rows * cols).fill(null);
+    for (var r = 0; r < st.rows; r++) {
+      for (var c = 0; c < oldCols; c++) grid[r * cols + c] = sm.grid[r * oldCols + c] || null;
+    }
+    sm.auto = false;
+    sm.rows = rows; sm.cols = cols; sm.grid = grid;
+    syncSeatmap();
+    save(); renderSeatMap(); renderLastCard();
+    toast(L === 'en' ? ('Grid ' + rows + '×' + cols) : ('已扩展为 ' + rows + '×' + cols + '，多出的格子是空座'), 'ok');
+  }
+
+  /* 座位表 PNG：把网格画到 canvas（不依赖任何截图库） */
+  function exportSeatPng() {
+    var L = lang();
+    if (!state.participants.length) { toast(L === 'en' ? 'Roster is empty' : '名单为空', 'err'); return; }
+    var st = seatStats(), sm = state.seatmap;
+    var by = participantsByUid();
+    var cw = 118, chh = 66, gx = 10, gy = 10, pad = 40, titleH = 74, footH = 42;
+    var W = pad * 2 + st.cols * cw + Math.max(0, st.cols - 1) * gx;
+    var H = pad * 2 + titleH + st.rows * chh + Math.max(0, st.rows - 1) * gy + footH;
+    var dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    var cv = document.createElement('canvas');
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    var g = cv.getContext('2d');
+    g.scale(dpr, dpr);
+    var bg = g.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, '#0b1020'); bg.addColorStop(.55, '#101833'); bg.addColorStop(1, '#0a1226');
+    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+    var glow = g.createRadialGradient(W / 2, 0, 20, W / 2, 0, H * 1.1);
+    glow.addColorStop(0, 'rgba(110,231,255,.16)'); glow.addColorStop(1, 'rgba(110,231,255,0)');
+    g.fillStyle = glow; g.fillRect(0, 0, W, H);
+
+    g.textAlign = 'left';
+    g.fillStyle = '#eaf2ff';
+    g.font = '800 27px "Microsoft YaHei", system-ui, sans-serif';
+    g.fillText(L === 'en' ? 'Seat map' : '座 位 表', pad, pad + 26);
+    g.fillStyle = 'rgba(214,232,255,.62)';
+    g.font = '500 14px "Microsoft YaHei", system-ui, sans-serif';
+    g.fillText((L === 'en'
+      ? ('Grid ' + st.rows + '×' + st.cols + ' · ' + st.seated + ' seats · numbered ' + st.numbered + '/' + st.total)
+      : ('网格 ' + st.rows + '×' + st.cols + ' · ' + st.seated + ' 个座位 · 已编号 ' + st.numbered + '/' + st.total)), pad, pad + 50);
+
+    function roundRect(x, y, w, h, r) {
+      g.beginPath();
+      g.moveTo(x + r, y);
+      g.arcTo(x + w, y, x + w, y + h, r);
+      g.arcTo(x + w, y + h, x, y + h, r);
+      g.arcTo(x, y + h, x, y, r);
+      g.arcTo(x, y, x + w, y, r);
+      g.closePath();
+    }
+    var top = pad + titleH;
+    for (var cell = 0; cell < st.cap; cell++) {
+      var r0 = Math.floor(cell / st.cols), c0 = cell % st.cols;
+      // 与屏幕一致：第 1 排在最下面，靠讲台
+      var x = pad + c0 * (cw + gx), y = top + (st.rows - 1 - r0) * (chh + gy);
+      var uid = sm.grid[cell], p = uid ? by[uid] : null;
+      if (!p) {
+        g.save();
+        g.setLineDash([5, 5]);
+        g.strokeStyle = 'rgba(255,255,255,.13)';
+        g.lineWidth = 1;
+        roundRect(x, y, cw, chh, 10); g.stroke();
+        g.restore();
+        continue;
+      }
+      var cc = groupColor(p.group) || '#6ee7ff';
+      g.save();
+      roundRect(x, y, cw, chh, 10);
+      var fill = g.createLinearGradient(x, y, x + cw, y + chh);
+      fill.addColorStop(0, rgbaHex(cc, p.excluded ? 0.09 : 0.24));
+      fill.addColorStop(1, rgbaHex(cc, p.excluded ? 0.03 : 0.07));
+      g.fillStyle = fill; g.fill();
+      g.lineWidth = 1.4;
+      if (p.excluded) g.setLineDash([5, 4]);
+      g.strokeStyle = rgbaHex(cc, p.excluded ? 0.35 : 0.6);
+      g.stroke();
+      g.restore();
+      var no = seatNoOf(p.uid);
+      g.textAlign = 'left';
+      g.fillStyle = 'rgba(214,232,255,.6)';
+      g.font = '600 11px ui-monospace, Consolas, monospace';
+      g.fillText(no ? '#' + no : (L === 'en' ? '--' : '未编号'), x + 8, y + 15);
+      g.textAlign = 'center';
+      g.fillStyle = p.excluded ? 'rgba(234,240,255,.55)' : '#eef5ff';
+      g.font = '800 17px "Microsoft YaHei", system-ui, sans-serif';
+      var nm = String(p.name || '');
+      while (g.measureText(nm).width > cw - 18 && nm.length > 1) nm = nm.slice(0, -1);
+      g.fillText(nm + (nm.length < String(p.name || '').length ? '…' : ''), x + cw / 2, y + chh / 2 + 6);
+      g.textAlign = 'right';
+      g.fillStyle = 'rgba(214,232,255,.42)';
+      g.font = '600 10px ui-monospace, Consolas, monospace';
+      g.fillText(seatShort(cell), x + cw - 8, y + chh - 7);
+      if (p.excluded) {
+        g.textAlign = 'right';
+        g.fillStyle = 'rgba(255,179,196,.9)';
+        g.font = '700 10px "Microsoft YaHei", system-ui, sans-serif';
+        g.fillText(L === 'en' ? 'OFF' : '排除', x + cw - 8, y + 15);
+      }
+    }
+    g.textAlign = 'left';
+    g.fillStyle = 'rgba(214,232,255,.45)';
+    g.font = '500 12px "Microsoft YaHei", system-ui, sans-serif';
+    g.fillText(L === 'en' ? 'Random Roll · seat map' : '随机点名 · 座位表', pad, H - pad + 6);
+    g.textAlign = 'right';
+    g.fillText(new Date().toLocaleString(), W - pad, H - pad + 6);
+
+    cv.toBlob(function (blob) {
+      if (!blob) { toast(L === 'en' ? 'PNG failed' : '图片生成失败', 'err'); return; }
+      download((L === 'en' ? 'seats_' : '座位表_') + stamp() + '.png', blob);
+      toast(L === 'en' ? 'Seat map PNG exported' : '座位表图片已导出', 'ok');
+    }, 'image/png');
+  }
+
+  /* A4 横向打印版式：只打印网格本身 */
+  function printSeatMap() {
+    var L = lang(), st = seatStats(), by = participantsByUid(), sm = state.seatmap;
+    var root = $('#seatPrintRoot');
+    if (!root) return;
+    if (!state.participants.length) { toast(L === 'en' ? 'Roster is empty' : '名单为空', 'err'); return; }
+    var head = '';
+    for (var c = 0; c < st.cols; c++) head += '<th>' + (L === 'en' ? 'C' + (c + 1) : '第' + (c + 1) + '列') + '</th>';
+    var body = '';
+    // 打印同样让第 1 排贴在讲台一侧（表格底部），并补一行讲台标识
+    for (var r = st.rows - 1; r >= 0; r--) {
+      body += '<tr><th class="ph">' + (L === 'en' ? 'R' + (r + 1) : '第' + (r + 1) + '排') + '</th>';
+      for (var c2 = 0; c2 < st.cols; c2++) {
+        var idx = r * st.cols + c2, uid = sm.grid[idx], p = uid ? by[uid] : null;
+        var cc = p ? (groupColor(p.group) || '#6ee7ff') : '';
+        var no = p ? seatNoOf(p.uid) : 0;
+        body += '<td' + (p ? ' style="border-color:' + cc + ';background:' + rgbaHex(cc, 0.10) + '"' : ' class="empty"') + '>' +
+          (p ? '<b>' + esc(p.name) + '</b><span>' + (no ? '#' + no : (L === 'en' ? '--' : '未编号')) +
+            (p.excluded ? (L === 'en' ? ' · OFF' : ' · 排除') : '') + '</span>' : '') +
+          '</td>';
+      }
+      body += '</tr>';
+    }
+    root.innerHTML =
+      '<div class="sp-head"><h1>' + (L === 'en' ? 'Seat map' : '座 位 表') + '</h1>' +
+      '<span>' + (L === 'en'
+        ? (st.rows + '×' + st.cols + ' · ' + st.seated + ' seats')
+        : (st.rows + '×' + st.cols + ' · ' + st.seated + ' 个座位')) + ' · ' + new Date().toLocaleDateString() + '</span></div>' +
+      '<table class="sp-table"><thead><tr><th></th>' + head + '</tr></thead><tbody>' + body +
+      '<tr class="sp-podium"><td colspan="' + (st.cols + 1) + '">' + (L === 'en' ? 'PODIUM' : '讲  台') + '</td></tr>' +
+      '</tbody></table>' +
+      '<div class="sp-foot">' + (L === 'en' ? 'Random Roll · printed seat map' : '随机点名 · 打印座位表') + '</div>';
+    document.body.classList.add('printing-seats');
+    var done = function () {
+      document.body.classList.remove('printing-seats');
+      window.removeEventListener('afterprint', done);
+    };
+    window.addEventListener('afterprint', done);
+    setTimeout(function () { window.print(); }, 60);
+  }
+
+  /* ---------------- 座位 Excel 导出 / 导入 ---------------- */
+  function seatSheetAoa() {
+    syncSeatmap();
+    var L = lang();
+    var head = L === 'en'
+      ? ['Seat no.', 'Name', 'Student ID', 'Row', 'Col', 'Seat']
+      : ['座位号', '姓名', '学号', '行', '列', '座位'];
+    var rows = [head];
+    var C = Math.max(1, Number(state.seatmap.cols) || 1);
+    var list = state.participants.slice().sort(function (a, b) {
+      var na = seatNoOf(a.uid), nb = seatNoOf(b.uid);
+      if (na && nb && na !== nb) return na - nb;
+      if (na && !nb) return -1;
+      if (!na && nb) return 1;
+      return seatIndexOfUid(a.uid) - seatIndexOfUid(b.uid);
+    });
+    list.forEach(function (p) {
+      var idx = seatIndexOfUid(p.uid);
+      var no = seatNoOf(p.uid);
+      rows.push([
+        no || '',
+        p.name,
+        p.id || '',
+        idx >= 0 ? Math.floor(idx / C) + 1 : '',
+        idx >= 0 ? (idx % C) + 1 : '',
+        idx >= 0 ? seatLabel(idx) : ''
+      ]);
+    });
+    return rows;
+  }
+
+  async function exportSeatXlsx() {
+    var L = lang();
+    if (!state.participants.length) { toast(L === 'en' ? 'Roster is empty' : '名单为空', 'err'); return; }
+    if (!window.XLSX) { try { await loadSheetJS(); } catch (e) { } }
+    var aoa = seatSheetAoa();
+    if (!window.XLSX) {
+      var lib = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
+      download('座位表_' + stamp() + '.csv', '\ufeff' + aoa.map(function (r) { return r.map(lib).join(','); }).join('\r\n'), 'text/csv;charset=utf-8');
+      toast(L === 'en' ? 'Seat CSV exported (Excel engine unavailable)' : 'Excel 引擎不可用，已导出座位 CSV', 'ok');
+      return;
+    }
+    try {
+      var wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), L === 'en' ? 'Seats' : '座位表');
+      var out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      download('座位表_' + stamp() + '.xlsx', new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+      toast(L === 'en' ? 'Seat sheet exported' : '座位表已导出（Excel）', 'ok');
+    } catch (e) {
+      toast(L === 'en' ? 'Seat export failed' : '座位表导出失败', 'err');
+    }
+  }
+
+  function importSeatExcel() {
+    var inp = $('#seatImportFile');
+    if (inp) { inp.value = ''; inp.click(); }
+  }
+
+  async function handleSeatImportFile(file) {
+    var L = lang();
+    if (!file) return;
+    var N = state.participants.length;
+    if (!N) { toast(L === 'en' ? 'Roster is empty' : '名单为空，无法导入座位', 'err'); return; }
+    if (!window.XLSX) { try { await loadSheetJS(); } catch (e) { } }
+    if (!window.XLSX) { toast(L === 'en' ? 'Excel engine unavailable' : 'Excel 解析库不可用', 'err'); return; }
+    var wb;
+    try {
+      var buf = await file.arrayBuffer();
+      wb = XLSX.read(new Uint8Array(buf), { type: 'array' });
+    } catch (e) {
+      toast(L === 'en' ? 'Cannot read this Excel file' : '无法读取该 Excel 文件', 'err'); return;
+    }
+    var sheetName = wb.SheetNames.indexOf('座位表') >= 0 ? '座位表' : (wb.SheetNames.indexOf('Seats') >= 0 ? 'Seats' : wb.SheetNames[0]);
+    var aoa = XLSX.utils.sheet_to_json(wb.Sheets[sheetName], { header: 1, blankrows: false, defval: '' });
+    if (!aoa || !aoa.length) { toast(L === 'en' ? 'Empty sheet' : '工作表为空', 'err'); return; }
+    var norm = function (v) { return String(v == null ? '' : v).trim().toLowerCase().replace(/\s+/g, ''); };
+    var heads = {
+      no: ['座位号', '序号', '编号', '座号', 'seatno', 'seatno.', 'no', 'no.', 'number', 'seatnumber'],
+      name: ['姓名', '名字', '学生', 'name', 'student'],
+      id: ['学号', 'id', 'studentid', 'studentno'],
+      row: ['行', 'row'],
+      col: ['列', 'col', 'column'],
+      seat: ['座位', '座位标签', 'seat']
+    };
+    var findCol = function (row, keys) {
+      for (var i = 0; i < row.length; i++) if (keys.indexOf(norm(row[i])) >= 0) return i;
+      return -1;
+    };
+    var hi = -1, cols = null;
+    for (var r = 0; r < Math.min(10, aoa.length); r++) {
+      var cName = findCol(aoa[r], heads.name);
+      if (cName >= 0) {
+        cols = {
+          no: findCol(aoa[r], heads.no), name: cName, id: findCol(aoa[r], heads.id),
+          row: findCol(aoa[r], heads.row), col: findCol(aoa[r], heads.col), seat: findCol(aoa[r], heads.seat)
+        };
+        hi = r; break;
+      }
+    }
+    if (hi < 0) { toast(L === 'en' ? 'No “Name” column found' : '未找到“姓名”列，请使用导出的座位表模板', 'err'); return; }
+    if (cols.no < 0) { toast(L === 'en' ? 'No “Seat no.” column found' : '未找到“座位号”列', 'err'); return; }
+    var byId = {}, byName = {};
+    state.participants.forEach(function (p) {
+      if (p.id) byId[String(p.id).toLowerCase()] = p;
+      (byName[p.name] = byName[p.name] || []).push(p);
+    });
+    var errs = [], used = {}, usedNo = {}, list = [];
+    for (var i2 = hi + 1; i2 < aoa.length; i2++) {
+      var row = aoa[i2] || [];
+      var name = String(row[cols.name] == null ? '' : row[cols.name]).trim();
+      if (!name && !String(row[cols.no] == null ? '' : row[cols.no]).trim()) continue;
+      var line = i2 + 1;
+      if (!name) { errs.push((L === 'en' ? 'Row ' : '第 ') + line + (L === 'en' ? ': missing name' : ' 行：姓名为空')); continue; }
+      var sid = cols.id >= 0 ? String(row[cols.id] == null ? '' : row[cols.id]).trim() : '';
+      var p = sid ? byId[sid.toLowerCase()] : (byName[name] && byName[name].length === 1 ? byName[name][0] : null);
+      if (!p && !sid && byName[name]) {
+        p = byName[name].filter(function (x) { return !used[x.uid]; })[0] || null;
+      }
+      if (!p) { errs.push((L === 'en' ? 'Row ' : '第 ') + line + (L === 'en' ? ': name/ID not in roster' : ' 行：姓名/学号不在名单中') + '（' + name + '）'); continue; }
+      if (sid && name && p.name !== name) {
+        errs.push((L === 'en' ? 'Row ' : '第 ') + line + (L === 'en' ? ': name does not match the student ID' : ' 行：姓名与学号不匹配') + '（' + name + ' / ' + sid + '）');
+        continue;
+      }
+      if (used[p.uid]) { errs.push((L === 'en' ? 'Row ' : '第 ') + line + (L === 'en' ? ': duplicate student' : ' 行：学生重复') + '（' + name + '）'); continue; }
+      used[p.uid] = 1;
+      var noRaw = String(row[cols.no] == null ? '' : row[cols.no]).trim();
+      var no = Math.round(Number(noRaw));
+      if (!(no >= 1 && no <= 9999) || !noRaw || isNaN(Number(noRaw))) { errs.push((L === 'en' ? 'Row ' : '第 ') + line + (L === 'en' ? ': invalid seat number' : ' 行：座位号无效')); continue; }
+      if (usedNo[no]) { errs.push((L === 'en' ? 'Row ' : '第 ') + line + (L === 'en' ? ': duplicate seat number ' : ' 行：座位号重复 ') + no); continue; }
+      usedNo[no] = 1;
+      var rv = cols.row >= 0 ? String(row[cols.row] == null ? '' : row[cols.row]).trim() : '';
+      var cv = cols.col >= 0 ? String(row[cols.col] == null ? '' : row[cols.col]).trim() : '';
+      list.push({ p: p, no: no, rowRaw: rv, colRaw: cv, line: line });
+    }
+    if (errs.length) {
+      toast((L === 'en' ? 'Seat import failed: ' : '座位导入失败：') + errs.slice(0, 2).join(L === 'en' ? '; ' : '；'), 'err');
+      try { console.warn('[seat import]', errs); } catch (e) { }
+      return;
+    }
+    if (list.length !== N) {
+      toast(L === 'en' ? ('Row count mismatch: expected ' + N + ', got ' + list.length) : ('人数不一致：名单 ' + N + ' 人，表格 ' + list.length + ' 人'), 'err');
+      return;
+    }
+    // 座位号唯一性总校验（与 core.seatValidateNumbers 同一套规则，纯函数可单测）
+    var noCheck = __core__.seatValidateNumbers(list.map(function (x) { return { uid: x.p.uid, no: x.no }; }));
+    if (!noCheck.ok) {
+      var why = noCheck.dup.length ? ((L === 'en' ? 'duplicate seat no. ' : '座位号重复 ') + noCheck.dup.join(', '))
+        : (noCheck.invalid.length ? ((L === 'en' ? 'invalid seat no. ' : '座位号无效 ') + noCheck.invalid.join(', '))
+          : (L === 'en' ? 'missing seat no.' : '有成员缺少座位号'));
+      toast((L === 'en' ? 'Seat import failed: ' : '座位导入失败：') + why, 'err');
+      return;
+    }
+    var missing = state.participants.filter(function (p) { return !used[p.uid]; });
+    if (missing.length) {
+      toast(L === 'en' ? 'Some roster members are missing from the sheet' : '表格中缺少部分名单成员：' + missing.slice(0, 3).map(function (p) { return p.name; }).join('、'), 'err');
+      return;
+    }
+    var havePos = list.filter(function (x) { return x.rowRaw !== '' || x.colRaw !== ''; }).length;
+    var rows, cols, grid, numbers = {};
+    if (havePos && havePos !== list.length) {
+      toast(L === 'en' ? 'Some rows have row/col and some do not' : '部分行有“行/列”、部分没有，请补全后再导入', 'err');
+      return;
+    }
+    if (havePos) {
+      var maxR = 0, maxC = 0, cells = {}, posErr = '';
+      list.forEach(function (x) {
+        var rr = Math.round(Number(x.rowRaw)), cc = Math.round(Number(x.colRaw));
+        if (!(rr >= 1 && cc >= 1) || rr > N || cc > N) { posErr = (L === 'en' ? 'Invalid row/col at line ' : '行/列无效：第 ') + x.line + (L === 'en' ? '' : ' 行'); return; }
+        var key = rr + ',' + cc;
+        if (cells[key]) { posErr = (L === 'en' ? 'Duplicate seat position at line ' : '座位位置重复：第 ') + x.line + (L === 'en' ? '' : ' 行'); return; }
+        cells[key] = x; maxR = Math.max(maxR, rr); maxC = Math.max(maxC, cc);
+      });
+      if (posErr) { toast(posErr, 'err'); return; }
+      rows = maxR; cols = maxC;
+      if (rows * cols < N) { toast(L === 'en' ? 'Grid too small for all seats' : '表格中的行/列容不下全部座位', 'err'); return; }
+      grid = new Array(rows * cols).fill(null);
+      list.forEach(function (x) {
+        var idx = (Math.round(Number(x.rowRaw)) - 1) * cols + (Math.round(Number(x.colRaw)) - 1);
+        grid[idx] = x.p.uid;
+        numbers[x.p.uid] = x.no;
+      });
+    } else {
+      var d = nearSquare(N);
+      rows = d.rows; cols = d.cols;
+      grid = new Array(rows * cols).fill(null);
+      list.slice().sort(function (a, b) { return a.no - b.no; }).forEach(function (x, i) {
+        grid[i] = x.p.uid;
+        numbers[x.p.uid] = x.no;
+      });
+    }
+    pushUndo();
+    state.seatmap.rows = rows;
+    state.seatmap.cols = cols;
+    state.seatmap.grid = grid;
+    state.seatmap.numbers = numbers;
+    state.seatmap.auto = false;
+    syncSeatmap();
+    save(); renderSeatMap(); renderLastCard();
+    toast(L === 'en' ? ('Seat sheet imported: ' + N + ' seats, layout ' + rows + '×' + cols) : ('座位表已导入：' + N + ' 个座位，布局 ' + rows + '×' + cols), 'ok');
+  }
+
   function renderStats() {
     var body = $('#statsBody'); if (!body) return;
     var L = lang();
@@ -3796,6 +5042,17 @@
               '<span class="rank-stat" style="color:' + (x.pts > 0 ? '#8affc1' : '#ff9db1') + '">' + fmtSigned(x.pts) + (L === 'en' ? ' pts' : ' 分') + '</span></div>';
           }).join('') + '</div>';
       })() +
+      (function () {
+        if (!st.seatDraws) return '';
+        var pct = Math.round((st.seatCoverage || 0) * 100);
+        return '<div class="sec-title">' + (L === 'en' ? 'SEAT HEATMAP' : '座位热度') + '</div>' +
+          '<div class="seat-heat-meta">' + (L === 'en'
+            ? ('Seat draws ' + st.seatDraws + ' · covered ' + st.seatCovered + '/' + st.seatSeated + ' seats (' + pct + '%)')
+            : ('座位抽 ' + st.seatDraws + ' 次 · 覆盖 ' + st.seatCovered + '/' + st.seatSeated + ' 个座位（' + pct + '%）')) +
+          ' · ' + (L === 'en' ? 'the darker, the hotter' : '颜色越暖表示被抽中越多') + '</div>' +
+          '<canvas id="seatHeatChart" class="stats-canvas heat" width="600" height="200" aria-label="' +
+            (L === 'en' ? 'Seat heat map' : '座位热度图') + '"></canvas>';
+      })() +
       '<div class="sec-title">' + (L === 'en' ? 'TITLE' : '当前称号') + '</div>' +
       '<div class="achv on" style="cursor:default">' +
         '<span class="ico">' + (ttl ? ttl.ico : '🌱') + '</span>' +
@@ -3834,6 +5091,84 @@
         : '');
     drawStatsChart();
     drawGroupChart();
+    drawSeatHeatChart();
+  }
+
+  /* 座位热度图：Canvas 直绘（颜色越暖 = 被抽中次数越多） */
+  function drawSeatHeatChart() {
+    var cv = $('#seatHeatChart');
+    if (!cv || !cv.getContext) return;
+    var sm = state.seatmap || {};
+    var rows = Math.max(1, Number(sm.rows) || 1);
+    var cols = Math.max(1, Number(sm.cols) || 1);
+    var heat = __core__.seatHeat(state.history, rows, cols);
+    var by = participantsByUid();
+    var grid = sm.grid || [];
+    var w = Math.max(260, cv.clientWidth || 600);
+    var gap = 5;
+    var cell = Math.max(22, Math.min(52, Math.floor((w - 8) / cols) - gap));
+    var h = rows * (cell + gap) + 26;
+    var dpr = Math.min(2, window.devicePixelRatio || 1);
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+    cv.style.height = h + 'px';
+    var g = cv.getContext('2d');
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, w, h);
+    var max = heat.max || 1;
+    var ox = Math.max(0, (w - cols * (cell + gap) + gap) / 2);
+    var L = lang();
+    for (var i = 0; i < rows * cols; i++) {
+      var r = Math.floor(i / cols), c = i % cols;
+      var x = ox + c * (cell + gap), y = r * (cell + gap);
+      var uid = grid[i], p = uid ? by[uid] : null;
+      var n = heat.counts[i] || 0;
+      g.save();
+      g.beginPath();
+      var rr = 6;
+      g.moveTo(x + rr, y);
+      g.arcTo(x + cell, y, x + cell, y + cell, rr);
+      g.arcTo(x + cell, y + cell, x, y + cell, rr);
+      g.arcTo(x, y + cell, x, y, rr);
+      g.arcTo(x, y, x + cell, y, rr);
+      g.closePath();
+      if (!p) {
+        g.fillStyle = 'rgba(255,255,255,.03)';
+        g.fill();
+        g.setLineDash([4, 4]);
+        g.strokeStyle = 'rgba(255,255,255,.12)';
+        g.lineWidth = 1;
+        g.stroke();
+      } else {
+        var t = n / max;
+        var fill = n ? ('rgba(' + Math.round(110 + 145 * t) + ',' + Math.round(231 - 30 * t) + ',' + Math.round(255 - 200 * t) + ',' + (0.22 + 0.6 * t) + ')')
+                     : 'rgba(255,255,255,.05)';
+        g.fillStyle = fill;
+        g.fill();
+        g.strokeStyle = n ? 'rgba(255,215,0,' + (0.35 + 0.45 * t) + ')' : 'rgba(255,255,255,.14)';
+        g.lineWidth = 1;
+        g.stroke();
+        g.fillStyle = n ? 'rgba(12,18,34,.85)' : 'rgba(214,232,255,.55)';
+        g.font = '700 12px "Microsoft YaHei", system-ui, sans-serif';
+        g.textAlign = 'center';
+        g.textBaseline = 'middle';
+        g.fillText(String(n || '·'), x + cell / 2, y + cell / 2);
+        if (cell >= 34) {
+          g.fillStyle = 'rgba(214,232,255,.5)';
+          g.font = '600 9px monospace';
+          var no = seatNoOf(p.uid);
+          g.fillText(no ? '#' + no : '', x + cell / 2, y + 9);
+        }
+      }
+      g.restore();
+    }
+    g.fillStyle = 'rgba(214,232,255,.55)';
+    g.font = '600 10px "Microsoft YaHei", system-ui, sans-serif';
+    g.textAlign = 'left';
+    g.textBaseline = 'alphabetic';
+    g.fillText(L === 'en'
+      ? ('max ' + (heat.max || 0) + ' · empty slots excluded')
+      : ('最高 ' + (heat.max || 0) + ' 次 · 空格不计'), ox, h - 6);
   }
 
   /* Canvas 图表：左侧星级分布（横向条），右侧最近 20 抽星级走势（折线） */
@@ -4033,11 +5368,22 @@
 
   function exportCsv() {
     if (!state.history.length) { toast(lang() === 'en' ? 'Nothing to export yet' : '还没有抽取记录可导出', 'err'); return; }
-    var head = lang() === 'en' ? ['#', 'Name', 'Student ID', 'Group', 'Stars', 'Batch', 'Time'] : ['序号', '姓名', '学号', '分组', '星级', '批次', '时间'];
+    var head = lang() === 'en'
+      ? ['#', 'Name', 'Student ID', 'Group', 'Stars', 'Batch', 'Time', 'Source', 'Seat no.', 'Seat', 'Seed']
+      : ['序号', '姓名', '学号', '分组', '星级', '批次', '时间', '来源', '座位号', '座位', '种子'];
+    var srcLabel = function (h) {
+      var L2 = lang() === 'en';
+      if (h.source === 'seat') return L2 ? 'seat' : '座位';
+      if (h.source === 'number') return L2 ? 'seat no.' : '座位号';
+      if (h.source === 'id') return L2 ? 'student ID' : '学号';
+      return L2 ? 'name' : '名字';
+    };
+    var q = function (v) { return '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"'; };
     var lines = [head.join(',')];
     state.history.forEach(function (h) {
-      lines.push([h.index, '"' + String(h.name).replace(/"/g, '""') + '"', '"' + String(h.id || '').replace(/"/g, '""') + '"',
-        '"' + String(h.group || '').replace(/"/g, '""') + '"', h.star, h.batchId, h.time].join(','));
+      lines.push([h.index, q(h.name), q(h.id || ''), q(h.group || ''), h.star, h.batchId, h.time,
+        q(srcLabel(h)), q(h.no || ''), q(h.seatLabel || (h.seat != null ? seatLabel(h.seat) : '')),
+        q(h.seedHash || '')].join(','));
     });
     download('点名结果_' + stamp() + '.csv', '\ufeff' + lines.join('\r\n'), 'text/csv;charset=utf-8');
     toast(lang() === 'en' ? 'CSV exported' : 'CSV 已导出', 'ok');
@@ -4317,7 +5663,13 @@
         [L === 'en' ? 'Stars' : '星级']: h.star,
         [L === 'en' ? 'Batch' : '批次']: h.batchId,
         [L === 'en' ? 'Mode' : '模式']: h.mode === 'repeat' ? (L === 'en' ? 'repeatable' : '可重复') : (L === 'en' ? 'no-repeat' : '不重复'),
-        [L === 'en' ? 'Time' : '时间']: h.time
+        [L === 'en' ? 'Time' : '时间']: h.time,
+        [L === 'en' ? 'Source' : '来源']: h.source === 'seat' ? (L === 'en' ? 'seat' : '座位')
+          : (h.source === 'number' ? (L === 'en' ? 'seat no.' : '座位号')
+            : (h.source === 'id' ? (L === 'en' ? 'student ID' : '学号') : (L === 'en' ? 'name' : '名字'))),
+        [L === 'en' ? 'Seat no.' : '座位号']: h.no || '',
+        [L === 'en' ? 'Seat' : '座位']: h.seatLabel || (h.seat != null ? seatLabel(h.seat) : ''),
+        [L === 'en' ? 'Seed' : '种子']: h.seedHash || ''
       };
     });
     var st = achievementStats();
@@ -4327,12 +5679,15 @@
       { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? '5★' : '五星次数', [L === 'en' ? 'Value' : '数值']: st.c5 },
       { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? '4★' : '四星次数', [L === 'en' ? 'Value' : '数值']: st.c4 },
       { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? 'Ten pulls' : '十连次数', [L === 'en' ? 'Value' : '数值']: st.tenBatches },
-      { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? 'Best star' : '最高星级', [L === 'en' ? 'Value' : '数值']: st.bestStar || 0 }
+      { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? 'Best star' : '最高星级', [L === 'en' ? 'Value' : '数值']: st.bestStar || 0 },
+      { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? 'Seat draws' : '座位抽次数', [L === 'en' ? 'Value' : '数值']: st.seatDraws || 0 },
+      { [L === 'en' ? 'Metric' : '指标']: L === 'en' ? 'Seat coverage' : '座位覆盖率', [L === 'en' ? 'Value' : '数值']: Math.round((st.seatCoverage || 0) * 100) + '%' }
     ];
     try {
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(roster), L === 'en' ? 'Roster' : '名单');
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(hist), L === 'en' ? 'History' : '历史');
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(stats), L === 'en' ? 'Stats' : '统计');
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(seatSheetAoa()), L === 'en' ? 'Seats' : '座位表');
       var out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
       download('点名数据_' + stamp() + '.xlsx', new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
       toast(L === 'en' ? 'Excel exported' : 'Excel 已导出', 'ok');
@@ -4537,8 +5892,8 @@
   /* ---------------- 首次引导 ---------------- */
   var GUIDE = [
     {
-      zh: '在左侧 <b>参与者名单</b> 中手动添加，或点击底部 <b>导入</b>（快捷键 <code>E</code>）批量粘贴名单。支持 <code>姓名</code>、<code>姓名,学号</code>、<code>姓名,学号,分组</code> 三种写法。',
-      en: 'Add participants on the left, or hit <b>Import</b> (shortcut <code>E</code>) to paste a roster. Formats: <code>Name</code>, <code>Name,StudentID</code>, <code>Name,StudentID,Group</code>.'
+      zh: '在左侧 <b>参与者名单</b> 中手动添加，或打开右上角 <b>⚙ 设置 → 快捷入口 → 导入</b>（快捷键 <code>E</code>）批量粘贴名单。支持 <code>姓名</code>、<code>姓名,学号</code>、<code>姓名,学号,分组</code> 三种写法。',
+      en: 'Add participants on the left, or open <b>⚙ Settings → Shortcuts → Import</b> (shortcut <code>E</code>) to paste a roster. Formats: <code>Name</code>, <code>Name,StudentID</code>, <code>Name,StudentID,Group</code>.'
     },
     {
       zh: '点 <b>单抽</b> 或 <b>十连</b> 开始抽卡（<code>空格</code> 单抽、<code>Shift+空格</code> 十连）。不重复模式下抽中者自动移出候选池，也可以随时手动「放回」。',
@@ -4566,8 +5921,8 @@
     var ok = await ask({
       title: lang() === 'en' ? 'Reset system' : '重置系统',
       msg: (lang() === 'en'
-        ? 'This clears <b>the whole roster</b>, <b>all draw history</b> and <b>point records</b>. Your settings, odds, pity and sound preferences are kept. You can undo afterwards.'
-        : '将清空 <b>全部名单</b>、<b>抽取历史</b> 与 <b>积分记录</b>。设置、概率、保底与音效偏好会保留。操作后仍可撤销。') +
+        ? 'This clears <b>the whole roster</b>, <b>all draw history</b>, <b>point records</b> and <b>seat assignments</b>. Your settings, odds, pity and sound preferences are kept. You can undo afterwards.'
+        : '将清空 <b>全部名单</b>、<b>抽取历史</b>、<b>积分记录</b> 与 <b>座位安排</b>。设置、概率、保底与音效偏好会保留。操作后仍可撤销。') +
         '<br><span style="opacity:.7;font-size:12px">' + (lang() === 'en' ? 'Roster: ' : '当前名单：') +
         state.participants.length + (lang() === 'en' ? ' · history: ' : ' 人 · 历史 ') + state.history.length + (lang() === 'en' ? ' draws' : ' 次') + '</span>',
       ok: lang() === 'en' ? 'Reset' : '确认重置',
@@ -4581,6 +5936,7 @@
     state.last = null;
     state.drawIndex = 0;
     state.seq = 1;
+    state.seatmap = freshSeatmap();
     state.settings.group = 'all';
     state.settings.scope = 'all';
     state.settings.search = '';
@@ -4690,6 +6046,7 @@
       }
       pushUndo();
       state.participants.push({ uid: nextUid(), name: name.slice(0, 20), id: id.slice(0, 30), group: group.slice(0, 12), drawn: false, drawnAt: 0, order: nextOrder() });
+      syncSeatmap();
       save(); renderAll();
       Sfx.play('click', 0.5);
       nameEl.value = ''; idEl.value = ''; gEl.value = '';
@@ -4740,6 +6097,8 @@
           if (!okDel) return;
           pushUndo();
           state.participants = state.participants.filter(function (x) { return x.uid !== uid; });
+          var ds = {}; ds[uid] = 1; unseatUids(ds);
+          syncSeatmap();
           delete selected[uid];
           save(); renderAll();
           logAction('delete', (lang() === 'en' ? 'Deleted ' : '删除 ') + p.name);
@@ -4879,6 +6238,8 @@
         var set = {};
         uids.forEach(function (u) { set[u] = 1; });
         state.participants = state.participants.filter(function (p) { return !set[p.uid]; });
+        unseatUids(set);
+        syncSeatmap();
         selected = {};
         save(); renderAll();
         toast(lang() === 'en' ? 'Deleted' : '已删除', 'ok');
@@ -5017,6 +6378,32 @@
     var db = $('#drawBtn'), dt = $('#drawTenBtn');
     if (db) db.addEventListener('click', function () { Sfx.play('click', 0.6); drawSingle(); });
     if (dt) dt.addEventListener('click', function () { Sfx.play('click', 0.6); drawTen(); });
+    // 学号抽是独立模式：点按钮同时把滑块切到「抽学号」，之后单抽/十连都跟着走
+    var idb = $('#drawIdBtn');
+    if (idb) idb.addEventListener('click', function () {
+      Sfx.play('click', 0.6);
+      if (state.settings.drawMode !== 'id') {
+        state.settings.drawMode = 'id';
+        save(); syncDrawModeUI(); renderStageNote();
+      }
+      drawSingle('id');
+    });
+    var osb = $('#openSeatBtn');
+    if (osb) osb.addEventListener('click', function () { clearSeatHits(); openModal($('#seatModal')); });
+    var dmRange = $('#drawModeRange');
+    if (dmRange) dmRange.addEventListener('input', function () {
+      var v = Math.max(0, Math.min(DRAW_MODES.length - 1, Math.round(Number(dmRange.value) || 0)));
+      state.settings.drawMode = DRAW_MODES[v];
+      save(); syncDrawModeUI(); renderStageNote(); Sfx.play('tick', 0.4);
+    });
+    $$('.draw-mode-labels span').forEach(function (el) {
+      el.addEventListener('click', function () {
+        var idx = DRAW_MODES.indexOf(el.dataset.mode);
+        if (idx < 0) return;
+        state.settings.drawMode = DRAW_MODES[idx];
+        save(); syncDrawModeUI(); renderStageNote(); Sfx.play('click', 0.4);
+      });
+    });
 
     // 主题 / 音效 / 设置
     var tb = $('#themeToggle');
@@ -5033,25 +6420,72 @@
     });
     var setBtn = $('#settingsBtn');
     if (setBtn) setBtn.addEventListener('click', function () { openModal($('#settingsModal')); });
+    var expBtn = $('#exportBtn');
+    if (expBtn) expBtn.addEventListener('click', function () { Sfx.play('click', 0.5); openModal($('#exportModal')); });
 
-    // dock
+    // 统一动作分发：底部 dock 只剩撤销/重做，其余入口在设置面板「快捷入口」
+    // 动作分发统一走模块级 runAction()（见下方），避免同名函数互相遮蔽
     var dock = $('#dock');
     if (dock) dock.addEventListener('click', function (e) {
       var b = e.target.closest ? e.target.closest('[data-action]') : null;
       if (!b) return;
-      var a = b.dataset.action;
       Sfx.play('click', 0.5);
-      if (a === 'import') openModal($('#importModal'));
-      else if (a === 'history') openModal($('#historyModal'));
-      else if (a === 'stats') openModal($('#statsModal'));
-      else if (a === 'points') openModal($('#pointsModal'));
-      else if (a === 'export') openModal($('#exportModal'));
-      else if (a === 'settings') openModal($('#settingsModal'));
-      else if (a === 'pk') { openModal($('#pkModal')); renderPk(); }
-      else if (a === 'undo') undo();
-      else if (a === 'redo') redo();
-      else if (a === 'reset') resetAll();
+      runAction(b.dataset.action);
     });
+
+    // 设置面板里的快捷入口：先收起设置，再打开目标面板（避免弹窗堆叠）
+    var quickGrid = $('#quickGrid');
+    if (quickGrid) quickGrid.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('[data-action]') : null;
+      if (!b) return;
+      Sfx.play('click', 0.5);
+      var a = b.dataset.action;
+      closeEl($('#settingsModal'));
+      if (a === 'seats') clearSeatHits();
+      setTimeout(function () { runAction(a); }, 120);
+    });
+
+    // 设置面板内的危险操作：重置
+    var resetBtn2 = $('#resetBtn2');
+    if (resetBtn2) resetBtn2.addEventListener('click', function () {
+      Sfx.play('click', 0.5);
+      closeEl($('#settingsModal'));
+      setTimeout(function () { resetAll(); }, 120);
+    });
+
+    // 关于：作者 GitHub 主页为占位，填好地址后自动变成可点链接
+    var profLink = $('#aboutProfile');
+    if (profLink) {
+      var todoProfile = function (e) {
+        if (e) e.preventDefault();
+        toast(lang() === 'en'
+          ? 'Author GitHub profile link is not set yet — add it to ABOUT.profile in app.js'
+          : '作者 GitHub 主页地址还没填，可在 app.js 的 ABOUT.profile 里补上', 'err');
+      };
+      if (ABOUT.profile) {
+        profLink.href = ABOUT.profile;
+        profLink.target = '_blank';
+        profLink.rel = 'noopener noreferrer';
+        profLink.classList.remove('is-todo');
+        profLink.removeAttribute('aria-disabled');
+        profLink.removeAttribute('role');
+        profLink.removeAttribute('tabindex');
+        profLink.removeAttribute('data-todo');
+        var pu = $('#aboutProfileUrl');
+        if (pu) {
+          pu.textContent = ABOUT.profile.replace(/^https?:\/\//, '').replace(/\/$/, '');
+          pu.removeAttribute('data-zh');
+          pu.removeAttribute('data-en');
+        }
+      } else {
+        profLink.addEventListener('click', todoProfile);
+        profLink.addEventListener('keydown', function (e) {
+          if (e.key === 'Enter' || e.key === ' ') todoProfile(e);
+        });
+      }
+    }
+    var verEl = $('#aboutVersion');
+    if (verEl) verEl.textContent = String(state.version || 4);
 
     // 关闭按钮 / 遮罩点击
     $$('[data-close]').forEach(function (b) {
@@ -5222,6 +6656,7 @@
         uidMap[p2.uid] = p2;
         added++;
       });
+      syncSeatmap();
       save(); renderAll();
       logAction('import', '按学号更新 ' + updated + ' 人，新增 ' + added + ' 人');
       toast(lang() === 'en' ? ('Updated ' + updated + ', added ' + added) : ('已更新 ' + updated + ' 人，新增 ' + added + ' 人'), 'ok');
@@ -5236,8 +6671,8 @@
         var ok = await ask({
           title: lang() === 'en' ? 'Replace roster' : '替换名单',
           msg: (lang() === 'en'
-            ? ('The current <b>' + state.participants.length + '</b> participants and their drawn marks will be replaced by <b>' + r.rows.length + '</b> new entries. History is kept.')
-            : ('当前 <b>' + state.participants.length + '</b> 人及其「已抽中」标记将被新的 <b>' + r.rows.length + '</b> 条名单替换。抽取历史保留。')),
+            ? ('The current <b>' + state.participants.length + '</b> participants, their drawn marks and seat assignments will be replaced by <b>' + r.rows.length + '</b> new entries. History is kept.')
+            : ('当前 <b>' + state.participants.length + '</b> 人及其「已抽中」标记与座位安排将被新的 <b>' + r.rows.length + '</b> 条名单替换。抽取历史保留。')),
           ok: lang() === 'en' ? 'Replace' : '替换', danger: true
         });
         if (!ok) return;
@@ -5245,6 +6680,7 @@
       pushUndo();
       state.participants = [];
       state.seq = 1;
+      state.seatmap = freshSeatmap();
       selected = {};
       addParticipants(r.rows);
       save(); renderAll();
@@ -5965,6 +7401,234 @@
       toast(L === 'en' ? 'Error log cleared' : '错误日志已清空', 'ok');
     });
 
+    // 座位表：模式 / 2D / 拖拽 / 自动排座 / 抽座位
+    var seatBody = $('#seatBody');
+    var seatDrag = null, seatSuppressClick = 0;
+    var stagePtrs = {}, stageStart = null;
+    function seatViewApply() {
+      var stage = $('#seatStage');
+      if (!stage || stage.classList.contains('flat')) return;
+      stage.style.setProperty('--seat-rot', (Number(state.settings.seatRot) || 34) + 'deg');
+      stage.style.setProperty('--seat-rot-z', (Number(state.settings.seatRotZ) || 0) + 'deg');
+      stage.style.setProperty('--seat-zoom', Number(state.settings.seatZoom) || 1);
+    }
+    function chipSeatScroll(uid) {
+      var idx = seatIndexOfUid(uid);
+      if (idx < 0) { toast(lang() === 'en' ? 'This student has no seat yet' : '这位同学还没有座位', 'err'); return; }
+      var el = document.querySelector('#seatBody .seat[data-seat="' + idx + '"]');
+      if (!el) return;
+      try { el.scrollIntoView({ block: 'center', behavior: 'smooth' }); } catch (e) { }
+      el.classList.add('pulse');
+      setTimeout(function () { el.classList.remove('pulse'); }, 1200);
+      if (seatEdit) { seatSel = idx; renderSeatMap(); }
+    }
+    if (seatBody) {
+      seatBody.addEventListener('click', function (e) {
+        if (!e.target.closest) return;
+        var mb = e.target.closest('[data-seatmode]');
+        if (mb) {
+          seatEdit = mb.dataset.seatmode === 'edit';
+          seatSel = null;
+          renderSeatMap();
+          Sfx.play('click', 0.45);
+          return;
+        }
+        if (e.target.closest('#seatFlatBtn')) {
+          if ((window.innerWidth || 1280) <= 720) return;   // 窄屏固定 2D
+          state.settings.seatFlat = !isSeatFlat();
+          save(); renderSeatMap();
+          Sfx.play('click', 0.45);
+          return;
+        }
+        if (e.target.closest('#seatViewReset')) {
+          state.settings.seatRot = 34; state.settings.seatRotZ = 0; state.settings.seatZoom = 1;
+          save(); seatViewApply(); Sfx.play('click', 0.45);
+          toast(lang() === 'en' ? 'Camera reset' : '视角已复位', 'ok');
+          return;
+        }
+        if (e.target.closest('#seatApplyLayout')) {
+          var ri = $('#seatRowsInput'), ci = $('#seatColsInput');
+          applySeatLayout(ri ? ri.value : 0, ci ? ci.value : 0);
+          return;
+        }
+        if (e.target.closest('#seatAddRow')) { addSeatLine('row'); return; }
+        if (e.target.closest('#seatAddCol')) { addSeatLine('col'); return; }
+        if (e.target.closest('#seatAutoLayout')) { autoLayoutSeats(); return; }
+        if (e.target.closest('#seatAutoNumber')) { autoNumberSeats(); return; }
+        if (e.target.closest('#seatImportBtn')) { importSeatExcel(); return; }
+        if (e.target.closest('#seatExportBtn')) { exportSeatXlsx(); return; }
+        if (e.target.closest('#seatPngBtn')) { exportSeatPng(); return; }
+        if (e.target.closest('#seatPrintBtn')) { printSeatMap(); return; }
+        var chip = e.target.closest('[data-chip-uid]');
+        if (chip) { chipSeatScroll(chip.dataset.chipUid); return; }
+        if (Date.now() - seatSuppressClick < 400) return;   // 刚拖拽过，忽略这次 click
+        var seat = e.target.closest('.seat');
+        if (seat && seatEdit) { seatClick(Number(seat.dataset.seat)); return; }
+        var slot = e.target.closest('.seat-slot');
+        if (slot && seatEdit && seatSel != null && state.seatmap.grid[seatSel]) {
+          moveSeatTo(state.seatmap.grid[seatSel], Number(slot.dataset.cell));
+        }
+      });
+      seatBody.addEventListener('change', function (e) {
+        var t = e.target;
+        if (!t || !t.id) return;
+        if (t.id === 'seatRangeMode') {
+          state.settings.seatRange = ['all', 'row', 'col'].indexOf(t.value) >= 0 ? t.value : 'all';
+          state.settings.seatRangeIdx = 1;
+          save(); renderSeatMap(); return;
+        }
+        if (t.id === 'seatRangeIdx') {
+          state.settings.seatRangeIdx = Math.max(1, Number(t.value) || 1);
+          save(); return;
+        }
+        if (t.id === 'seatCount') {
+          state.settings.seatCount = Math.max(1, Math.min(10, Number(t.value) || 1));
+          save(); return;
+        }
+        if (t.id === 'seatStay') {
+          state.settings.seatStay = !!t.checked;
+          save(); return;
+        }
+      });
+      seatBody.addEventListener('keydown', function (e) {
+        var t = e.target;
+        var cellEl = t && t.closest ? t.closest('[data-seat]') || t.closest('.seat-slot[data-empty]') : null;
+        if (!cellEl) return;
+        var isSeat = cellEl.hasAttribute('data-seat');
+        var cell = Number(isSeat ? cellEl.dataset.seat : cellEl.dataset.cell);
+        if (e.key === 'Enter' || e.key === ' ') {
+          if (!seatEdit) return;
+          e.preventDefault();
+          if (isSeat) seatClick(cell);
+          else if (seatSel != null && state.seatmap.grid[seatSel]) moveSeatTo(state.seatmap.grid[seatSel], cell);
+          return;
+        }
+        var st = seatStats(), cols = st.cols;
+        var dr = e.key === 'ArrowUp' ? 1 : (e.key === 'ArrowDown' ? -1 : 0);
+        var dc = e.key === 'ArrowLeft' ? -1 : (e.key === 'ArrowRight' ? 1 : 0);
+        if (!dr && !dc) return;
+        e.preventDefault();
+        // 沿方向找下一个可聚焦格：有人的座位，或编辑态的空格
+        var row = Math.floor(cell / cols) + dr, col = (cell % cols) + dc;
+        while (row >= 0 && row < st.rows && col >= 0 && col < cols) {
+          var idx2 = row * cols + col;
+          var target = document.querySelector('#seatBody .seat[data-seat="' + idx2 + '"]') ||
+            (seatEdit ? document.querySelector('#seatBody .seat-slot[data-empty][data-cell="' + idx2 + '"]') : null);
+          if (target) {
+            var prev = document.querySelector('#seatBody [data-seat][tabindex="0"], #seatBody .seat-slot[tabindex="0"]');
+            if (prev) prev.setAttribute('tabindex', '-1');
+            target.setAttribute('tabindex', '0');
+            try { target.focus(); } catch (err) { }
+            return;
+          }
+          row += dr; col += dc;
+        }
+      });
+      // Pointer Events 拖拽（触屏 / 鼠标统一），替代 HTML5 drag
+      seatBody.addEventListener('pointerdown', function (e) {
+        var stage = e.target.closest ? e.target.closest('#seatStage') : null;
+        if (stage) {
+          stagePtrs[e.pointerId] = { x: e.clientX, y: e.clientY };
+          if (Object.keys(stagePtrs).length === 2) {
+            var ks = Object.keys(stagePtrs);
+            var a = stagePtrs[ks[0]], b = stagePtrs[ks[1]];
+            stageStart = { dist: Math.hypot(a.x - b.x, a.y - b.y), zoom: Number(state.settings.seatZoom) || 1 };
+          } else if (Object.keys(stagePtrs).length === 1) {
+            stageStart = { x: e.clientX, y: e.clientY, rot: Number(state.settings.seatRot) || 34, z: Number(state.settings.seatRotZ) || 0 };
+          }
+        }
+        if (!seatEdit) return;
+        var el = e.target.closest ? e.target.closest('.seat') : null;
+        if (!el) return;
+        if (e.pointerType === 'mouse' && e.button !== 0) return;
+        seatDrag = { uid: el.dataset.uid, from: Number(el.dataset.seat), x0: e.clientX, y0: e.clientY, moved: false, el: el };
+        try { el.setPointerCapture(e.pointerId); } catch (err) { }
+      });
+      seatBody.addEventListener('pointermove', function (e) {
+        if (stagePtrs[e.pointerId]) { stagePtrs[e.pointerId] = { x: e.clientX, y: e.clientY }; }
+        var stage = $('#seatStage');
+        var isFlat = !stage || stage.classList.contains('flat');
+        // 双指缩放
+        if (!isFlat && stageStart && stageStart.dist && Object.keys(stagePtrs).length === 2) {
+          var ks = Object.keys(stagePtrs);
+          var a = stagePtrs[ks[0]], b = stagePtrs[ks[1]];
+          var dist = Math.hypot(a.x - b.x, a.y - b.y);
+          var z = Math.max(0.6, Math.min(1.6, stageStart.zoom * (dist / stageStart.dist)));
+          state.settings.seatZoom = z; seatViewApply();
+          return;
+        }
+        // 单指/鼠标拖动背景旋转（仅 3D、非编辑拖座位）
+        if (!isFlat && stageStart && !seatDrag && stage && e.target && stage.contains(e.target) &&
+            !(e.target.closest && e.target.closest('.seat'))) {
+          var dx = e.clientX - stageStart.x, dy = e.clientY - stageStart.y;
+          if (Math.abs(dx) + Math.abs(dy) > 6) {
+            state.settings.seatRotZ = Math.max(-32, Math.min(32, stageStart.z - dx * 0.12));
+            state.settings.seatRot = Math.max(6, Math.min(70, stageStart.rot + dy * 0.18));
+            seatViewApply();
+            return;
+          }
+        }
+        if (!seatDrag) return;
+        var mdx = e.clientX - seatDrag.x0, mdy = e.clientY - seatDrag.y0;
+        if (!seatDrag.moved && Math.abs(mdx) + Math.abs(mdy) < 8) return;
+        if (!seatDrag.moved) { seatDrag.moved = true; seatDrag.el.classList.add('dragging'); }
+        var under = document.elementFromPoint(e.clientX, e.clientY);
+        var slot = under && under.closest ? under.closest('.seat-slot') : null;
+        var all = document.querySelectorAll('#seatBody .seat-slot.over');
+        for (var i = 0; i < all.length; i++) if (all[i] !== slot) all[i].classList.remove('over');
+        if (slot) slot.classList.add('over');
+      });
+      seatBody.addEventListener('pointerup', function (e) {
+        if (stagePtrs[e.pointerId]) delete stagePtrs[e.pointerId];
+        if (Object.keys(stagePtrs).length < 2) stageStart = null;
+        if (!seatDrag) {
+          if (e.target && e.target.closest && e.target.closest('#seatStage')) save();
+          return;
+        }
+        var d = seatDrag; seatDrag = null;
+        d.el.classList.remove('dragging');
+        var all = document.querySelectorAll('#seatBody .seat-slot.over');
+        for (var i = 0; i < all.length; i++) all[i].classList.remove('over');
+        if (!d.moved) return;            // 轻触交给 click 处理（选中 / 移动到）
+        seatSuppressClick = Date.now();
+        var under = document.elementFromPoint(e.clientX, e.clientY);
+        var slot = under && under.closest ? under.closest('.seat-slot') : null;
+        if (slot) moveSeatTo(d.uid, Number(slot.dataset.cell));
+        else renderSeatMap();
+      });
+      seatBody.addEventListener('pointercancel', function (e) {
+        delete stagePtrs[e.pointerId];
+        if (seatDrag) { seatDrag.el.classList.remove('dragging'); seatDrag = null; }
+      });
+      // 滚轮缩放（3D）
+      seatBody.addEventListener('wheel', function (e) {
+        var stage = e.target.closest ? e.target.closest('#seatStage') : null;
+        if (!stage || stage.classList.contains('flat')) return;
+        e.preventDefault();
+        var z = (Number(state.settings.seatZoom) || 1) + (e.deltaY > 0 ? -0.06 : 0.06);
+        state.settings.seatZoom = Math.max(0.6, Math.min(1.6, Number(z.toFixed(2))));
+        seatViewApply();
+        clearTimeout(seatBody._zw);
+        seatBody._zw = setTimeout(function () { save(); }, 400);
+      }, { passive: false });
+    }
+    var seatFile = $('#seatImportFile');
+    if (seatFile) seatFile.addEventListener('change', function () {
+      var f = seatFile.files && seatFile.files[0];
+      if (f) handleSeatImportFile(f);
+      seatFile.value = '';
+    });
+    var seatExportBtn = $('#seatExportBtn');
+    if (seatExportBtn) seatExportBtn.addEventListener('click', function () { exportSeatXlsx(); });
+    var seatDrawBtn = $('#seatDrawBtn');
+    if (seatDrawBtn) seatDrawBtn.addEventListener('click', function () {
+      if (seatEdit) { toast(lang() === 'en' ? 'Switch to draw mode first' : '请先切回抽奖模式', 'err'); return; }
+      if (!poolSeats().length) { toast(lang() === 'en' ? 'No seats yet' : '还没有座位', 'err'); return; }
+      state.settings.drawMode = 'seat';
+      save(); syncDrawModeUI();
+      drawSingle('seat');
+    });
+
     // 引导
     var gs = $('#guideStart');
     if (gs) gs.addEventListener('click', function () {
@@ -6000,7 +7664,12 @@
         return;
       }
 
-      if (mod && (k === 'z' || k === 'Z')) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+      // 座位巡游中：Esc / 空格 / 回车 = 跳过巡游（不关闭座位表）
+      if (seatShow.running && (k === 'Escape' || k === ' ' || k === 'Enter' || k === 'Spacebar')) {
+        e.preventDefault();
+        seatShow.skip = true;
+        return;
+      }
       if (k === 'Escape') {
         if (anyLayerOpen()) { e.preventDefault(); closeTop(); return; }
         if (skipWaiters.length) { doSkip(); return; }
@@ -6027,6 +7696,13 @@
         typing = tag === 'input' || tag === 'textarea' || tag === 'select' || t.isContentEditable;
       }
       if (typing) return;
+      // 撤销 / 重做：可重绑，弹窗打开时也生效
+      var scU = state.settings.shortcuts;
+      if (scU.enabled) {
+        var pU = keyFromEvent(e);
+        if (pU && pU === scU.keys.redo) { e.preventDefault(); runAction('redo'); return; }
+        if (pU && pU === scU.keys.undo) { e.preventDefault(); runAction('undo'); return; }
+      }
       if (anyLayerOpen()) return;
 
       var sc = state.settings.shortcuts;
@@ -6065,9 +7741,27 @@
     else if (id === 'ten') drawTen();
     else if (id === 'import') openModal($('#importModal'));
     else if (id === 'history') openModal($('#historyModal'));
+    else if (id === 'points') openModal($('#pointsModal'));
+    else if (id === 'export') openModal($('#exportModal'));
     else if (id === 'stats') openModal($('#statsModal'));
     else if (id === 'settings') openModal($('#settingsModal'));
     else if (id === 'pk') { openModal($('#pkModal')); renderPk(); }
+    else if (id === 'seats') { clearSeatHits(); openModal($('#seatModal')); }
+    else if (id === 'cycleMode') {
+      var idx = DRAW_MODES.indexOf(state.settings.drawMode || 'name');
+      state.settings.drawMode = DRAW_MODES[(idx + 1) % DRAW_MODES.length];
+      save(); syncDrawModeUI(); renderStageNote();
+      var NAMES = { name: '抽名字', id: '抽学号', number: '抽座位号', seat: '抽座位' };
+      var EN = { name: 'name', id: 'student ID', number: 'seat no.', seat: 'seat' };
+      toast(lang() === 'en' ? ('Mode: ' + EN[state.settings.drawMode]) : ('模式：' + NAMES[state.settings.drawMode]), 'ok');
+    }
+    else if (id === 'seatDraw') {
+      state.settings.drawMode = 'seat';
+      save(); syncDrawModeUI(); renderStageNote();
+      drawSingle('seat');
+    }
+    else if (id === 'undo') undo();
+    else if (id === 'redo') redo();
     else if (id === 'reset') resetAll();
   }
 
@@ -6283,6 +7977,8 @@
         if (act === 'del') {
           pushUndo();
           state.participants = state.participants.filter(function (x) { return x.uid !== p.uid; });
+          var ds2 = {}; ds2[p.uid] = 1; unseatUids(ds2);
+          syncSeatmap();
           delete selected[p.uid];
           save(); renderAll();
           toast(L === 'en' ? 'Deleted' : '已删除', 'ok');
@@ -6336,6 +8032,7 @@
     renderScope();
     renderAll();
     restoreUndo();
+    syncAchievementsSilent();
     updateStorageInfo(storageBroken);
     if (storageBroken) showUnsavedBanner();
     if (state.history.length > HIST_SOFT) setTimeout(maybeHistoryHint, 2600);
@@ -6363,6 +8060,16 @@
     lowEnd: LOW_END,
     flushSave: flushSave,
     stateBytes: stateBytes,
+    seatSheetAoa: seatSheetAoa,
+    handleSeatImportFile: handleSeatImportFile,
+    pool: pool, poolIds: poolIds, poolSeats: poolSeats, poolNumbers: poolNumbers,
+    seatTrayHtml: seatTrayHtml, exportSeatPng: exportSeatPng, printSeatMap: printSeatMap,
+    exportCsv: exportCsv, checkAchievements: checkAchievements, achievementStats: achievementStats,
+    addSeatLine: addSeatLine,
+    syncSeatmap: syncSeatmap,
+    autoNumberSeats: autoNumberSeats,
+    applySeatLayout: applySeatLayout,
+    seatStats: seatStats,
     recountPoints: recountPoints,
     aggregate: function () { return __core__.aggregatePoints(state.pointLog || []); }
   });
