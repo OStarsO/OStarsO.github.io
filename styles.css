@@ -2034,7 +2034,7 @@ body.low-spec .draw-overlay.rarity-4 .fx-layer::after{animation:none!important;o
   border-radius:18px;border:1px solid rgba(255,255,255,.1);
   background:radial-gradient(ellipse at 50% 15%,rgba(110,231,255,.10),transparent 62%),
              linear-gradient(180deg,rgba(8,14,30,.55),rgba(8,14,30,.2));
-  perspective:1500px;perspective-origin:50% 18%}
+  perspective:1150px;perspective-origin:50% 16%}
 .seat-floor{position:absolute;left:50%;top:50%;width:min(94%,980px);
   transform:translate(-50%,-46%) rotateX(34deg);transform-origin:50% 60%;
   transform-style:preserve-3d;display:grid;grid-template-columns:repeat(10,minmax(0,1fr));
@@ -2063,9 +2063,7 @@ body.low-spec .draw-overlay.rarity-4 .fx-layer::after{animation:none!important;o
   padding:4px 34px;border-radius:8px;font-size:10px;letter-spacing:.3em;color:rgba(214,232,255,.5);
   border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04)}
 .seat-hint{font-size:11px;color:var(--muted)}
-.seat-editbar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.seat-editbar[hidden],.seat-unseated[hidden]{display:none}
-.seat-editbar .mini-btn{font-size:11px;padding:6px 10px}
+.seat-unseated[hidden]{display:none}
 .seat-unseated{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;
   padding:10px 12px;border-radius:12px;background:rgba(255,255,255,.035);border:1px dashed rgba(255,255,255,.12)}
 .seat-unseated > b{font-size:11.5px;color:var(--muted);white-space:nowrap;line-height:26px}
@@ -2237,3 +2235,95 @@ body.light .about-link .al-url{color:rgba(244,250,255,.86)}
 .dock.idle{opacity:.28;pointer-events:none;transform:translateX(-50%) translateY(4px);
   transition:opacity .25s ease,transform .25s ease}
 body.kb-open .dock.idle{opacity:0;transform:translateX(-50%) translateY(180%)}
+
+/* ================= 第十二轮：抽签模式 / 座位互动 / 打印 ================= */
+/* 3D 地面：旋转与缩放走 CSS 变量（拖动 / 滚轮 / 双指实时改） */
+.seat-floor{transform:translate(-50%,-52%) rotateX(var(--seat-rot,34deg)) rotateZ(var(--seat-rot-z,0deg)) scale(var(--seat-zoom,1))}
+body.low-spec .seat-floor{transform:translate(-50%,-52%) rotateX(min(var(--seat-rot,22deg),30deg)) scale(var(--seat-zoom,1))}
+.seat-stage.editing .seat{touch-action:none;cursor:grab}
+.seat.dragging{cursor:grabbing;transform:translateZ(40px) scale(1.04);z-index:12;
+  box-shadow:0 16px 30px rgba(0,0,0,.45),0 0 0 2px rgba(110,231,255,.6)}
+/* 聚光灯巡游 */
+.seat.spot{border-color:#6ee7ff!important;background:rgba(110,231,255,.3)!important;
+  box-shadow:0 0 0 1px rgba(110,231,255,.8),0 0 26px rgba(110,231,255,.75);transform:translateZ(46px) scale(1.05);z-index:8}
+.seat.pulse{animation:seatPulse 1.2s ease}
+@keyframes seatPulse{0%,100%{box-shadow:none}30%{box-shadow:0 0 0 2px rgba(255,215,0,.7),0 0 28px rgba(255,200,60,.6)}}
+.seat-stage.skippable{cursor:pointer}
+.seat-skip-hint{position:absolute;right:10px;top:10px;z-index:5;font-size:10.5px;color:rgba(214,232,255,.6);
+  padding:3px 9px;border-radius:99px;background:rgba(8,14,30,.55);border:1px solid rgba(255,255,255,.14)}
+/* 姓名浮现 */
+.seat-winner-pop{position:absolute;left:50%;top:12%;transform:translate(-50%,-8px);z-index:20;
+  display:flex;flex-direction:column;align-items:center;gap:2px;padding:10px 22px;border-radius:16px;
+  background:linear-gradient(160deg,rgba(255,215,0,.22),rgba(255,140,80,.12));
+  border:1px solid rgba(255,215,0,.55);box-shadow:0 18px 40px rgba(0,0,0,.5),0 0 40px rgba(255,200,60,.35);
+  animation:seatPop .5s cubic-bezier(.2,1.2,.3,1)}
+.seat-winner-pop b{font-size:26px;font-weight:900;letter-spacing:.04em;color:#fff8e6;text-shadow:0 0 18px rgba(255,200,60,.6)}
+.seat-winner-pop span{font-size:12px;color:#ffe6a3;letter-spacing:.06em}
+.seat-winner-pop i{font-style:normal;font-size:10px;letter-spacing:.22em;color:rgba(255,240,200,.7)}
+@keyframes seatPop{0%{opacity:0;transform:translate(-50%,10px) scale(.9)}100%{opacity:1;transform:translate(-50%,-8px) scale(1)}}
+/* 分机色 / 排除标记 */
+.seat.excluded{opacity:.62}
+.seat.excluded .seat-name{text-decoration:line-through;text-decoration-color:rgba(255,120,150,.7)}
+.seat .seat-chip{position:absolute;right:3px;top:2px;z-index:2;font-size:8px;line-height:1;padding:2px 4px;
+  border-radius:5px;cursor:default;background:rgba(255,70,110,.22);border:1px solid rgba(255,120,150,.55);
+  color:#ffd0da;font-weight:700;letter-spacing:.04em}
+/* 底部托盘：未入座 / 已排除 */
+.seat-unseated{flex-direction:column;gap:6px;align-items:stretch}
+.seat-unseated > b{line-height:1.2;font-size:11px}
+.seat-chips{display:flex;gap:6px;flex-wrap:wrap}
+.seat-chips .seat-chip{cursor:pointer;transition:.18s;font-size:11px;padding:4px 9px}
+.seat-chips .seat-chip:hover{background:rgba(110,231,255,.16);border-color:rgba(110,231,255,.5);transform:translateY(-1px)}
+.seat-chip .chip-dot{width:7px;height:7px;border-radius:50%;background:var(--chip-c,#6ee7ff);
+  box-shadow:0 0 6px var(--chip-c,#6ee7ff);display:inline-block}
+.seat-chip .chip-off{color:#ffb3c4;font-size:9px}
+.seat-chip.off{opacity:.7;border-style:dashed}
+/* 结果卡回闪 */
+.last-card.flash{animation:lastFlash .9s ease}
+@keyframes lastFlash{0%{box-shadow:0 0 0 2px rgba(255,215,0,.9),0 0 60px rgba(255,200,60,.7)}100%{box-shadow:0 0 0 0 rgba(255,215,0,0),0 0 0 rgba(255,200,60,0)}}
+@media(max-width:720px){
+  .seat-winner-pop b{font-size:20px}
+  .seat-winner-pop{padding:8px 16px;top:8%}
+}
+@media(prefers-reduced-motion:reduce){
+  .seat.spot{transition:none}
+  .seat-winner-pop{animation:none}
+  .seat.pulse{animation:none;outline:2px solid rgba(255,215,0,.8)}
+}
+
+/* ---------- 座位表 A4 横向打印 ---------- */
+#seatPrintRoot{display:none}
+@media print{
+  @page{size:A4 landscape;margin:10mm}
+  body.printing-seats #seatPrintRoot{display:block!important}
+  body.printing-seats .app,
+  body.printing-seats .dock,
+  body.printing-seats #starfield,
+  body.printing-seats #sunlight-bg,
+  body.printing-seats .nebula,
+  body.printing-seats #cursor-glow,
+  body.printing-seats .toast-box{display:none!important}
+  #seatPrintRoot{color:#111;background:#fff}
+  #seatPrintRoot .sp-head{display:flex;align-items:baseline;justify-content:space-between;margin-bottom:4mm}
+  #seatPrintRoot .sp-head h1{font-size:17pt;letter-spacing:.2em;margin:0}
+  #seatPrintRoot .sp-head span{font-size:9pt;color:#555}
+  .sp-table{width:100%;border-collapse:collapse;table-layout:fixed;page-break-inside:avoid}
+  .sp-table th,.sp-table td{border:1px solid #999;padding:1.2mm 1mm;text-align:center;vertical-align:middle;height:11mm}
+  .sp-table thead th{background:#f0f2f6;font-size:8.5pt;font-weight:600;height:auto}
+  .sp-table th.ph{background:#f7f8fa;font-size:7.5pt;white-space:nowrap;width:13mm}
+  .sp-table td b{display:block;font-size:10pt;line-height:1.2}
+  .sp-table td span{font-size:7pt;color:#555}
+  .sp-table td.empty{background:#fafafa}
+  .sp-foot{margin-top:3mm;font-size:7.5pt;color:#666;text-align:right}
+}
+/* 座位舞台高度：按排数自适应，并保持窄屏上限 */
+.seat-stage{height:min(var(--seat-h,460px),52vh)}
+.seat-stage.flat{height:auto}
+@media(max-width:720px){.seat-stage{height:min(var(--seat-h,380px),46vh)}}
+/* 打印版：讲台行贴底 */
+.sp-podium td{background:#eef1f6!important;font-weight:700;letter-spacing:.3em;color:#444!important;
+  border:1px solid #999;text-align:center;font-size:10pt;padding:2mm}
+/* 讲台独立在舞台下方（不占 3D 区域，排数多也不会被座位盖住） */
+.seat-podium{position:static;display:block;width:max-content;margin:-4px auto 0;transform:none;
+  padding:4px 40px;border-radius:8px;font-size:10px;letter-spacing:.3em;color:rgba(214,232,255,.55);
+  border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.045)}
+.seat-stage.flat + .seat-podium{margin-top:2px}
