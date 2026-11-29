@@ -2327,3 +2327,76 @@ body.low-spec .seat-floor{transform:translate(-50%,-52%) rotateX(min(var(--seat-
   padding:4px 40px;border-radius:8px;font-size:10px;letter-spacing:.3em;color:rgba(214,232,255,.55);
   border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.045)}
 .seat-stage.flat + .seat-podium{margin-top:2px}
+
+/* ================= 第十三轮：座位抽演出（星级/降级/十连点亮） ================= */
+/* 抽奖模式的抽取范围条 */
+.seat-draw-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 10px;border-radius:12px;
+  background:rgba(255,255,255,.045);border:1px solid rgba(255,255,255,.1);font-size:11px;color:var(--muted)}
+.seat-draw-bar label{display:inline-flex;align-items:center;gap:5px}
+.seat-draw-bar select,.seat-draw-bar input[type=number]{
+  padding:4px 6px;border-radius:7px;font:inherit;font-size:11px;color:inherit;
+  background:rgba(8,14,30,.5);border:1px solid rgba(140,200,255,.26)}
+.seat-draw-bar input[type=number]{width:52px}
+.seat-draw-bar .seat-stay{gap:4px;cursor:pointer}
+.seat-draw-bar .seat-stay input{accent-color:#6ee7ff}
+
+/* 姓名浮层里的星级 */
+.seat-winner-pop em.pop-stars{font-style:normal;font-size:15px;letter-spacing:.18em;line-height:1.1;
+  color:var(--sc,#ffe6a3);text-shadow:0 0 14px var(--sc,rgba(255,200,60,.6))}
+.seat-winner-pop.pop-4{border-color:rgba(185,140,255,.7);
+  background:linear-gradient(160deg,rgba(185,140,255,.28),rgba(110,231,255,.12))}
+.seat-winner-pop.pop-4 em.pop-stars{color:#dcc4ff;text-shadow:0 0 16px rgba(185,140,255,.8)}
+.seat-winner-pop.pop-5{border-color:rgba(255,215,0,.85);
+  background:linear-gradient(160deg,rgba(255,215,0,.34),rgba(255,120,60,.16));
+  box-shadow:0 20px 46px rgba(0,0,0,.55),0 0 60px rgba(255,200,60,.5)}
+.seat-winner-pop.pop-5 b{color:#fffaea;text-shadow:0 0 26px rgba(255,210,80,.9)}
+.seat-winner-pop.pop-5 em.pop-stars{font-size:17px;color:#fff1b8;text-shadow:0 0 24px rgba(255,210,80,.95)}
+
+/* 稀有度氛围：4★ 紫脉冲 / 5★ 金色光柱 */
+.seat-stage.fx-4::before{content:'';position:absolute;inset:0;pointer-events:none;z-index:3;border-radius:inherit;
+  background:radial-gradient(ellipse at 50% 78%,rgba(185,140,255,.28),transparent 62%);
+  animation:seatAura4 1.6s ease-in-out 2}
+.seat-stage.fx-5::before{content:'';position:absolute;inset:0;pointer-events:none;z-index:3;border-radius:inherit;
+  background:radial-gradient(ellipse at 50% 88%,rgba(255,205,90,.34),transparent 58%),
+             linear-gradient(0deg,rgba(255,205,90,.20),transparent 46%);
+  animation:seatAura5 1.4s ease-out 1}
+.seat-stage.fx-5::after{content:'';position:absolute;left:50%;bottom:-6%;width:34%;height:96%;z-index:2;
+  transform:translateX(-50%);pointer-events:none;
+  background:linear-gradient(0deg,rgba(255,225,140,.55),rgba(255,205,90,.10) 55%,transparent 78%);
+  filter:blur(6px);animation:seatPillar 1.5s ease-out 1}
+@keyframes seatAura4{0%,100%{opacity:0}40%{opacity:1}}
+@keyframes seatAura5{0%{opacity:0}30%{opacity:1}100%{opacity:.55}}
+@keyframes seatPillar{0%{opacity:0;transform:translateX(-50%) scaleY(.5)}35%{opacity:1;transform:translateX(-50%) scaleY(1.05)}100%{opacity:.45;transform:translateX(-50%) scaleY(1)}}
+.seat.hit-4{box-shadow:0 0 0 1px rgba(185,140,255,.75),0 0 34px rgba(185,140,255,.6),0 18px 30px rgba(0,0,0,.45);
+  border-color:#c9a6ff}
+.seat.hit-5{box-shadow:0 0 0 1px rgba(255,215,0,.8),0 0 44px rgba(255,200,60,.75),0 18px 30px rgba(0,0,0,.5);
+  border-color:#ffd700}
+/* 十连依次点亮：轻微错峰，避免 10 个同时弹起 */
+.seat.hit{animation-duration:.5s}
+body.low-spec .seat-stage.fx-4::before,
+body.low-spec .seat-stage.fx-5::after{animation:none}
+@media(prefers-reduced-motion:reduce){
+  .seat-stage.fx-4::before,.seat-stage.fx-5::before{animation:none;opacity:.85}
+  .seat-stage.fx-5::after{animation:none;opacity:.5}
+  .seat.hit{animation:none}
+}
+
+/* 窄屏 2D：不再固定 680px 宽，按列均分自适应，文字不小于 9px */
+@media(max-width:720px){
+  .seat-stage.flat{padding:8px}
+  .seat-stage.flat .seat-floor{width:100%;min-width:0;max-width:100%;gap:5px 5px;padding:2px}
+  .seat-stage.flat .seat-slot{min-height:44px}
+  .seat-name{font-size:clamp(9px,2.9vw,12px);margin-top:6px}
+  .seat-no{font-size:clamp(6.5px,.9vw,8.5px);top:2px;left:3px}
+  .seat-pos{display:none}
+  .seat-chip{font-size:7px;padding:1px 3px}
+  .seat-draw-bar{gap:7px;font-size:10.5px;padding:6px 8px}
+  .seat-draw-bar select,.seat-draw-bar input[type=number]{font-size:10.5px}
+  .seat-draw-bar input[type=number]{width:44px}
+}
+
+/* 统计：座位热度 */
+.seat-heat-meta{font-size:11px;color:var(--muted);margin:-2px 0 6px;line-height:1.6}
+.stats-canvas.heat{height:auto;max-width:100%}
+/* 空格（编辑态可聚焦）的焦点样式 */
+.seat-slot[data-empty]:focus-visible{outline:2px solid #6ee7ff;outline-offset:1px}
