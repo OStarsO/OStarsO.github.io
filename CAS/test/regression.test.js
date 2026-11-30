@@ -220,11 +220,24 @@ eq('排越界提示（中文）', T.seatRangeError({ seatRange: 'row', seatRange
 eq('列越界提示（英文）', T.seatRangeError({ seatRange: 'col', seatRangeIdx: 9 }, { rows: 6, cols: 4 }, 'en'), 'Column 9 does not exist — there are 4 columns.');
 eq('范围合法返回 null', T.seatRangeError({ seatRange: 'row', seatRangeIdx: 3 }, { rows: 6, cols: 4 }, 'zh'), null);
 eq('全量范围返回 null', T.seatRangeError({ seatRange: 'all' }, { rows: 6, cols: 4 }, 'zh'), null);
-// 动画名解析
-const animMap = { classic: { zh: '🌊 经典', en: '🌊 Classic' }, thunder: { zh: '⚡ 雷霆', en: '⚡ Thunder' } };
-eq('动画名中文', T.animName(animMap, 'thunder', 'zh'), '⚡ 雷霆');
-eq('动画名英文', T.animName(animMap, 'thunder', 'en'), '⚡ Thunder');
-eq('动画名回退 classic', T.animName(animMap, 'nope', 'en'), '🌊 Classic');
+// 动画名解析（只有 普通/崩铁 两种）
+const animMap = { normal: { zh: '🎬 普通', en: '🎬 Normal' }, hsr: { zh: '🌌 崩铁', en: '🌌 HSR' } };
+eq('动画名中文', T.animName(animMap, 'hsr', 'zh'), '🌌 崩铁');
+eq('动画名英文', T.animName(animMap, 'normal', 'en'), '🎬 Normal');
+eq('动画名回退 hsr', T.animName(animMap, 'nope', 'en'), '🌌 HSR');
+// 名称→星效映射：命中用配置星级，未命中/非法值回退默认星级
+const fxMap = { '张三': 5, '李四': 4, '坏值': 9 };
+eq('名称星效命中5星', T.starForName(fxMap, '张三', 2), 5);
+eq('名称星效命中4星', T.starForName(fxMap, '李四', 2), 4);
+eq('名称星效未命中回退', T.starForName(fxMap, '王五', 3), 3);
+eq('名称星效非法值回退', T.starForName(fxMap, '坏值', 3), 3);
+eq('名称星效空名回退', T.starForName(fxMap, '', 1), 1);
+eq('名称星效空表回退', T.starForName({}, '张三', 4), 4);
+// 崩铁选片：5★ 传说 / 4★ 特殊 / 其余 普通
+eq('崩铁选片5星传说', T.hsrVideoFor(5), 'legend');
+eq('崩铁选片4星特殊', T.hsrVideoFor(4), 'special');
+eq('崩铁选片3星普通', T.hsrVideoFor(3), 'normal');
+eq('崩铁选片非法星级普通', T.hsrVideoFor(0), 'normal');
 
 console.log('');
 console.log('结果：' + pass + ' 通过，' + fail + ' 失败');
