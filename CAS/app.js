@@ -75,15 +75,25 @@
     5: 'rgba(255,215,0,.55)', 4: 'rgba(199,125,255,.5)', 3: 'rgba(110,231,255,.45)',
     2: 'rgba(138,255,193,.4)', 1: 'rgba(154,165,196,.3)'
   };
+  /* 抽卡动画只有两种：普通（本地卡牌演出）/ 崩铁（参考崩坏：星穹铁道抽卡演出的本地视频） */
   var ANIMS = {
-    classic: { zh: '🌊 经典', en: '🌊 Classic' },
-    thunder: { zh: '⚡ 雷霆', en: '⚡ Thunder' },
-    meteor: { zh: '☄️ 流星', en: '☄️ Meteor' },
-    spin: { zh: '🌀 旋涡', en: '🌀 Vortex' },
-    pulse: { zh: '💫 脉冲', en: '💫 Pulse' },
-    glitch: { zh: '🔮 幻象', en: '🔮 Illusion' },
-    starlight: { zh: '✨ 星河', en: '✨ Starlight' },
-    sakura: { zh: '🌸 樱花', en: '🌸 Sakura' }
+    normal: { zh: '🎬 普通', en: '🎬 Normal' },
+    hsr: { zh: '🌌 崩铁', en: '🌌 HSR' }
+  };
+  /* 名称→星效映射表（集中配置，便于增删）：
+     命中的名称固定展示对应星级效果（卡面/音效/历史一致），未命中名称使用抽取到的默认星级。
+     用法：'张三': 5 表示张三无论实际抽到几星都按 5★ 演出与记录。不需要的条目直接删除即可。 */
+  var NAME_STAR_FX = {
+    // '张三': 5,
+    // '李四': 4,
+    // '王五': 3
+  };
+  /* 崩铁动画本地视频资源（assets/ 与 index.html 同目录，纯离线播放；
+     资源缺失 / 加载超时 / 播放失败时自动回退「普通」动画） */
+  var HSR_VIDEOS = {
+    normal: 'assets/gacha-normal.mp4',
+    special: 'assets/gacha-special.mp4',
+    legend: 'assets/gacha-legend.mp4'
   };
   function animName(id, L) {
     return __core__.animName(ANIMS, id, (L || lang()));
@@ -502,7 +512,7 @@
   }
   function defaultSettings() {
     return {
-      theme: 'light', animation: 'classic', lang: 'zh', mode: 'unique', scope: 'all',
+      theme: 'light', animation: 'hsr', lang: 'zh', mode: 'unique', scope: 'all',
       stars: { 5: 2, 4: 8, 3: 20, 2: 30, 1: 40 }, preset: 'standard',
       weights: { enabled: false, mult: { 5: 5, 4: 4, 3: 3, 2: 2, 1: 1 } },
       pity: { enabled: false, tenFour: true, fiftyFive: true, c5: 0, lucky: false, luckyStep: 1 },
@@ -758,7 +768,7 @@
           var lkStep = Number(S.pity && S.pity.luckyStep);
           state.settings = {
             theme: S.theme === 'dark' ? 'dark' : 'light',
-            animation: ANIMS[S.animation] ? S.animation : 'classic',
+            animation: ANIMS[S.animation] ? S.animation : 'hsr',
             lang: S.lang === 'en' ? 'en' : 'zh',
             mode: S.mode === 'repeat' ? 'repeat' : 'unique',
             scope: (S.scope === 'group' || S.scope === 'all') ? S.scope : (legacyScope || 'all'),
@@ -852,10 +862,8 @@
     recount();
     // 座位表迁移/自动编号后落盘一次（防抖），确保 state.seatmap 持久化
     save();
-    // 兼容旧版本主题 / 动画键
+    // 兼容旧版本主题键（动画只有普通/崩铁两种，旧动画键不再迁移，统一按默认「崩铁」）
     try {
-      var la = localStorage.getItem('lottery_anim_v2');
-      if (la && ANIMS[la] && !state.settings.animation) state.settings.animation = la;
       var lt = localStorage.getItem('lottery_theme_v2');
       if (lt === 'light' || lt === 'dark') { /* 新键优先，旧键只做兜底 */ }
     } catch (e) { }
@@ -2324,6 +2332,9 @@
 
   function animClass() { return 'anim-' + state.settings.animation; }
 
+  /* 名称→星效映射：命中映射表的名称按配置星级演出与记录，未命中保持抽到的星级 */
+  function applyNameStar(name, rolled) { return __core__.starForName(NAME_STAR_FX, name, rolled); }
+
   /* 动画速度与「跳过」：所有等待都走 waitSkip，可被照遮罩上的跳过按钮/ Esc 提前结束 */
   function speedFactor() { var v = Number(state.settings.animSpeed); return v > 0 ? v : 1; }
   function spd(ms) { return Math.max(40, Math.round(ms / speedFactor())); }
@@ -2342,6 +2353,134 @@
     Sfx.play('click', 0.6);
     list.forEach(function (f) { f(); });
   }
+
+  /* ---------------- 崩铁抽卡动画：本地视频（assets/）播放，失败自动回退普通演出 ---------------- */
+  /* 按星级选片：5★ 传说 / 4★ 特殊 / 其余 普通；减少动效 / 低配设备直接回退普通演出 */
+  function hsrTier(star) { return __core__.hsrVideoFor(star); }
+  /* 崩铁动画一律使用视频自带音轨（原素材音量偏低，已在 assets 里做过增益）。
+     不再叠加任何合成音效：早期版本用 hsrSoundBed 把同一段 1.7s 和弦排 3 次，
+     跳过/重抽时听感就是"同一段声音反复播放"，该逻辑已整体移除。 */
+  var HSR_VIDEO_AUDIO = true;
+  /* ---------------- 播放体检：定位"后半段卡顿/卡住" ----------------
+     记录 ① 每帧真实呈现间隔（>50ms 计为长卡顿）② 媒体事件时间线（waiting/stalled/…）。 */
+  var hsrStats = { on: false, bound: false, t0: 0, frames: 0, longGaps: 0, maxGap: 0, gapSum: 0, events: [], last: 0 };
+  function hsrNow() { return (window.performance && performance.now) ? performance.now() : Date.now(); }
+  function hsrStatsReset() {
+    hsrStats.on = true; hsrStats.t0 = hsrNow();
+    hsrStats.frames = 0; hsrStats.longGaps = 0; hsrStats.maxGap = 0; hsrStats.gapSum = 0;
+    hsrStats.events = []; hsrStats.last = 0;
+  }
+  function hsrStatsBind(v) {
+    if (!v || hsrStats.bound) return;
+    hsrStats.bound = true;
+    ['waiting', 'stalled', 'playing', 'pause', 'ended', 'error', 'seeking', 'seeked', 'suspend'].forEach(function (n) {
+      v.addEventListener(n, function () {
+        if (!hsrStats.on) return;
+        hsrStats.events.push({
+          t: Math.round(hsrNow() - hsrStats.t0), e: n,
+          rs: v.readyState, ct: Math.round(v.currentTime * 10) / 10
+        });
+        if (hsrStats.events.length > 40) hsrStats.events.shift();
+      });
+    });
+  }
+  function hsrStatsFrames(v) {
+    if (!v || !v.requestVideoFrameCallback) return;
+    var tick = function (now) {
+      if (!hsrStats.on) return;
+      if (hsrStats.last) {
+        var g = now - hsrStats.last;
+        hsrStats.gapSum += g;
+        if (g > hsrStats.maxGap) hsrStats.maxGap = g;
+        if (g > 50) hsrStats.longGaps++;
+      }
+      hsrStats.last = now;
+      hsrStats.frames++;
+      if (!v.paused && !v.ended) v.requestVideoFrameCallback(tick);
+    };
+    v.requestVideoFrameCallback(tick);
+  }
+  /* 暖机：首次交互时把最常用的「普通」片源挂上并缓存元数据，避免第一次抽卡时现解析 */
+  var hsrWarmDone = false;
+  function hsrWarm() {
+    if (hsrWarmDone) return;
+    hsrWarmDone = true;
+    var v = $('#hsrVideo'); if (!v) return;
+    try {
+      v.muted = true;   /* 预热阶段不发声，真正播放时再按设置解静音 */
+      if (!v.getAttribute('src') && HSR_VIDEOS.normal) { v.src = HSR_VIDEOS.normal; v.load(); }
+    } catch (e) { }
+  }
+  function playHsrIntro(star) {
+    return new Promise(function (resolve) {
+      var layer = $('#hsrLayer'), v = $('#hsrVideo');
+      if (!layer || !v || hsrPlaying) return resolve(false);
+      if (seatFxLite()) return resolve(false);
+      var file = HSR_VIDEOS[hsrTier(star)];
+      if (!file) return resolve(false);
+      hsrPlaying = true;
+      var done = false, watchdog = null;
+      function finish(ok) {
+        if (done) return;
+        done = true;
+        clearTimeout(watchdog);
+        v.onended = v.onerror = null;
+        try { v.pause(); } catch (e) { }
+        /* 成功时保留已解码的片源，下次同档直接开播（不再整段重新解析）；
+           失败时清掉 src，避免坏片源一直命中缓存 */
+        if (!ok) {
+          v.removeAttribute('src');
+          try { v.load(); } catch (e2) { }
+        }
+        layer.classList.remove('active');
+        document.body.classList.remove('hsr-playing');
+        hsrStats.on = false;
+        hsrPlaying = false;
+        resolve(ok);
+      }
+      /* 跳过（Esc / 跳过按钮）与视频结束统一走 finish */
+      skipWaiters.push(function () { finish(true); });
+      v.onerror = function () { finish(false); };
+      v.onended = function () { finish(true); };
+      /* 加载看门狗：本地资源 2.5s 内仍未取得任何数据/报错就回退普通动画，绝不卡住抽卡流程 */
+      watchdog = setTimeout(function () {
+        if (done) return;
+        if (v.error || v.readyState === 0) { finish(false); return; }
+        if (v.paused) {
+          var p3 = v.play();
+          if (p3 && p3.catch) p3.catch(function () { finish(false); });
+        }
+      }, 2500);
+      /* 视频原声音量跟随设置（音效开关关掉时静音）—— 只播这一路声音，不再叠任何合成音效 */
+      var snd = state.settings.sound || {};
+      var volPct = Math.max(0, Math.min(100, Number(snd.volume) || 0)) / 100 *
+        Math.max(0, Math.min(100, snd.master == null ? 100 : Number(snd.master))) / 100;
+      var audioOn = HSR_VIDEO_AUDIO && snd.enabled !== false && volPct > 0;
+      if (audioOn) {
+        v.muted = false;
+        try { v.volume = Math.min(1, volPct); } catch (e3) { }
+      } else {
+        v.muted = true;
+      }
+      var cur = v.getAttribute('src') || '';
+      if (cur !== file) v.src = file;
+      else if (v.readyState > 0) { try { v.currentTime = 0; } catch (e4) { } }
+      layer.classList.add('active');
+      document.body.classList.add('hsr-playing');
+      hsrStatsBind(v);
+      hsrStatsReset();
+      hsrStatsFrames(v);
+      var p = v.play();
+      if (p && p.catch) p.catch(function () {
+        /* 自动播放策略拦截 → 静音播放画面（不叠加合成音效，避免"同一段声音反复播"） */
+        if (done) return;
+        v.muted = true;
+        var p2 = v.play();
+        if (p2 && p2.catch) p2.catch(function () { finish(false); });
+      });
+    });
+  }
+  var hsrPlaying = false;
 
   function showDrawOverlay() {
     var o = $('#drawOverlay'); if (!o) return;
@@ -2594,6 +2733,7 @@
         var resultsM = picksM.map(function (x) {
           return { p: x.p, star: rollStar(), source: 'seat', seat: x.seat, no: x.no };
         });
+        resultsM.forEach(function (r) { r.star = applyNameStar(r.p.name, r.star); });
         var popNoticeM = pityNotice;
         await seatTenShow(resultsM);
         registerDraw(resultsM, popNoticeM);
@@ -2606,6 +2746,7 @@
     var star = rollStar();
     var pick = entries[Math.floor(rnd() * entries.length)];
     var winner = pick.p || pick;
+    star = applyNameStar(winner.name, star);
     var seatIdx = pick.seat != null ? pick.seat : seatIndexOfUid(winner.uid);
     var seatNo = Number(pick.no) || seatNoOf(winner.uid);
 
@@ -2635,7 +2776,7 @@
       ov.classList.remove('source-id', 'source-seat', 'source-number');
       if (src !== 'roster') ov.classList.add('source-' + src);
     }
-    if (card) { card.classList.remove('winner'); card.classList.add('rolling'); }
+    if (card) { card.classList.remove('winner'); card.classList.remove('rolling'); }
     if (stEl) stEl.textContent = '';
     if (ttlEl) { ttlEl.textContent = ''; ttlEl.classList.remove('on'); }
     if (hint) hint.textContent = src === 'id'
@@ -2643,24 +2784,34 @@
       : (src === 'number'
         ? (lang() === 'en' ? 'Drawing a seat number…' : '正在抽取序号…')
         : (src === 'seat' ? (lang() === 'en' ? 'Drawing a seat…' : '正在抽取座位…') : (lang() === 'en' ? 'Drawing…' : '正在抽选…')));
-    startTicks(78);
+    /* 崩铁动画：先播本地视频（按星级选片），播放失败/被跳过则回退普通滚动演出 */
+    var hsrPlayed = false;
+    if (state.settings.animation === 'hsr') {
+      if (ov) ov.classList.add('hsr-intro');
+      hsrPlayed = await playHsrIntro(star);
+      if (ov) ov.classList.remove('hsr-intro');
+    }
+    var skipped = false;
+    if (!hsrPlayed) {
+      startTicks(78);
 
-    var i = 0;
-    var cyc = setInterval(function () {
-      var ent = entries[(i++) % entries.length];
-      var p = ent.p;
-      if (!nm) return;
-      nm.textContent = p.name;
-      if (idEl) {
-        var tmp = src === 'id' ? (p.id || '—') : (src === 'number' ? ('#' + (ent.no || '—')) : '—');
-        idEl.textContent = tmp;
-        idEl.classList.toggle('is-empty', !tmp || tmp === '—');
-      }
-      nm.classList.remove('anim'); void nm.offsetWidth; nm.classList.add('anim');
-    }, 72);
+      var i = 0;
+      var cyc = setInterval(function () {
+        var ent = entries[(i++) % entries.length];
+        var p = ent.p;
+        if (!nm) return;
+        nm.textContent = p.name;
+        if (idEl) {
+          var tmp = src === 'id' ? (p.id || '—') : (src === 'number' ? ('#' + (ent.no || '—')) : '—');
+          idEl.textContent = tmp;
+          idEl.classList.toggle('is-empty', !tmp || tmp === '—');
+        }
+        nm.classList.remove('anim'); void nm.offsetWidth; nm.classList.add('anim');
+      }, 72);
 
-    var skipped = await waitSkip(spd(1000));
-    clearInterval(cyc); stopTicks();
+      skipped = await waitSkip(spd(1000));
+      clearInterval(cyc); stopTicks();
+    }
     if (card) { card.classList.remove('rolling'); card.classList.add('winner'); }
     if (nm) nm.textContent = winner.name;
     if (idEl) {
@@ -2693,7 +2844,7 @@
       if (star >= 4) drawOv.classList.add('rarity-' + star);
     }
     Sfx.play(star === 5 ? 'five' : (star === 4 ? 'success' : 'result'), star === 5 ? 1 : 0.9);
-    await waitSkip(spd(skipped ? 160 : (star === 5 ? 1450 : 1150)));
+    await waitSkip(spd(hsrPlayed ? 1200 : (skipped ? 160 : (star === 5 ? 1450 : 1150))));
     hideDrawOverlay();
 
     registerDraw([{ p: winner, star: star, source: src, seat: seatIdx, no: seatNo }], pityNotice);
@@ -2912,6 +3063,7 @@
       picks = shuffle(cand.slice()).slice(0, count);
     }
     var results = picks.map(function (x) { return { p: x.p, star: rollStar(), source: src, seat: x.seat, no: x.no }; });
+    results.forEach(function (r) { r.star = applyNameStar(r.p.name, r.star); });
 
     var P = state.settings.pity;
     if (P.enabled && P.tenFour) {
@@ -2936,6 +3088,12 @@
       tenAnnounced = false;
       flushPityNotice();
       return;
+    }
+    /* 崩铁动画：十连按最高星级选片（有 5★ 播传说、有 4★ 播特殊、否则普通），失败/跳过直接开卡堆 */
+    if (state.settings.animation === 'hsr') {
+      var bestStarTen = 0;
+      results.forEach(function (r) { if (r.star > bestStarTen) bestStarTen = r.star; });
+      await playHsrIntro(bestStarTen);
     }
     renderTenCards(results);
     showTenOverlay();
@@ -3734,7 +3892,7 @@
   /* 动画名跟随语言：舞台左上角标签 + 菜单高亮 + 设置页当前动画 */
   function syncAnimLang() {
     var L = lang();
-    var cur = state.settings.animation || 'classic';
+    var cur = state.settings.animation || 'hsr';
     $$('#animMenu [data-anim]').forEach(function (b) {
       b.classList.toggle('active', b.dataset.anim === cur);
     });
@@ -5895,6 +6053,8 @@
     resize();
     window.addEventListener('resize', resize);
     (function frame() {
+      /* 崩铁视频播放时暂停星空重绘：省下 GPU 给视频解码/合成，避免掉帧 */
+      if (document.body.classList.contains('hsr-playing')) { requestAnimationFrame(frame); return; }
       ctx.clearRect(0, 0, W, H);
       for (var i = 0; i < list.length; i++) {
         var s = list[i];
@@ -5915,6 +6075,7 @@
     var tx = window.innerWidth / 2, ty = window.innerHeight / 2, x = tx, y = ty;
     window.addEventListener('mousemove', function (e) { tx = e.clientX; ty = e.clientY; });
     (function loop() {
+      if (document.body.classList.contains('hsr-playing')) { requestAnimationFrame(loop); return; }
       x += (tx - x) * 0.13;
       y += (ty - y) * 0.13;
       el.style.transform = 'translate3d(' + x + 'px,' + y + 'px,0)';
@@ -5925,6 +6086,8 @@
   function initTilt() {
     var card = $('#lastCard'); if (!card) return;
     card.addEventListener('mousemove', function (e) {
+      /* 视频播放期间不做卡片倾斜：避免鼠标移动在视频下面持续触发重绘 */
+      if (document.body.classList.contains('hsr-playing')) return;
       var r = card.getBoundingClientRect();
       var px = (e.clientX - r.left) / r.width;
       var py = (e.clientY - r.top) / r.height;
@@ -6383,6 +6546,11 @@
     // 跳过本轮动画 / 十连：立即揭示全部
     var sdb = $('#skipDrawBtn');
     if (sdb) sdb.addEventListener('click', function (e) { e.stopPropagation(); doSkip(); });
+    var hsb = $('#hsrSkipBtn');
+    if (hsb) hsb.addEventListener('click', function (e) { e.stopPropagation(); doSkip(); });
+    /* 首次交互预热崩铁片源（本地文件，代价极小），首抽不再现解析 MP4 */
+    document.addEventListener('pointerdown', hsrWarm, { once: true });
+    document.addEventListener('keydown', hsrWarm, { once: true });
     var stb = $('#skipTenBtn');
     if (stb) stb.addEventListener('click', function (e) {
       e.stopPropagation();
@@ -8175,6 +8343,10 @@
   C.$ = $; C.$$ = $$; C.esc = esc; C.n = n; C.stars = stars; C.wait = wait;
   C.lang = lang; C.toast = toast; C.save = save; C.flushSave = flushSave; C.stateBytes = stateBytes;
   C.state = state; C.libs = libs;
+  /* state 在 loadState() 里会被整体重新赋值，上面一次性捕获会拿到旧对象；
+     用 getter 保证模块与测试钩子读到的永远是当前 state */
+  Object.defineProperty(C, 'state', { get: function () { return state; } });
+  Object.defineProperty(C, 'libs', { get: function () { return libs; } });
   C.pool = pool; C.poolIds = poolIds; C.poolSeats = poolSeats; C.poolNumbers = poolNumbers; C.poolUidSet = poolUidSet;
   C.participantsByUid = participantsByUid; C.pushUndo = pushUndo; C.undo = undo; C.redo = redo;
   C.registerDraw = registerDraw; C.rollStar = rollStar; C.rnd = rnd; C.startSeed = startSeed;
@@ -8183,6 +8355,8 @@
   C.renderStageNote = renderStageNote; C.syncDrawModeUI = syncDrawModeUI;
   C.groupColor = groupColor; C.GROUP_PALETTE = GROUP_PALETTE;
   C.Sfx = Sfx; C.Speech = Speech; C.ANIMS = ANIMS; C.animName = animName;
+  C.NAME_STAR_FX = NAME_STAR_FX; C.HSR_VIDEOS = HSR_VIDEOS; C.applyNameStar = applyNameStar;
+  C.hsrTier = hsrTier; C.playHsrIntro = playHsrIntro;
   C.loadSheetJS = loadSheetJS; C.sheetNamesOf = sheetNamesOf; C.sheetToText = sheetToText; C.fillSheetSelect = fillSheetSelect; C.readFileText = readFileText;
   C.applyPoints = applyPoints; C.exportPoints = exportPoints; C.recountPoints = recountPoints;
   C.seatSheetAoa = seatSheetAoa; C.exportSeatXlsx = exportSeatXlsx; C.importSeatExcel = importSeatExcel;
@@ -8205,7 +8379,45 @@
     applySeatLayout: applySeatLayout,
     seatStats: seatStats,
     recountPoints: recountPoints,
-    aggregate: function () { return __core__.aggregatePoints(state.pointLog || []); }
+    aggregate: function () { return __core__.aggregatePoints(state.pointLog || []); },
+    animName: animName,
+    applyNameStar: applyNameStar,
+    hsrTier: hsrTier,
+    nameStarFx: NAME_STAR_FX,
+    hsrVideos: HSR_VIDEOS,
+    hsrWarm: hsrWarm,
+    /* 本地播放体检：控制台执行 __test__.videoDiag()，看 dropped/total 帧、逐帧间隔与事件线 */
+    videoDiag: function () {
+      var v = document.getElementById('hsrVideo');
+      if (!v) return null;
+      var q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : {};
+      var buf = [];
+      try {
+        for (var i = 0; i < v.buffered.length; i++) {
+          buf.push([Math.round(v.buffered.start(i) * 100) / 100, Math.round(v.buffered.end(i) * 100) / 100]);
+        }
+      } catch (e) { }
+      return {
+        src: v.currentSrc || v.getAttribute('src') || '',
+        readyState: v.readyState,
+        paused: v.paused,
+        duration: v.duration,
+        width: v.videoWidth, height: v.videoHeight,
+        muted: v.muted, volume: v.volume,
+        dropped: q.droppedVideoFrames || 0,
+        total: q.totalVideoFrames || 0,
+        corrupted: q.corruptedVideoFrames || 0,
+        audioDecodedBytes: v.webkitAudioDecodedByteCount || 0,
+        buffered: buf,
+        stats: {
+          frames: hsrStats.frames,
+          longGaps: hsrStats.longGaps,
+          maxGapMs: Math.round(hsrStats.maxGap),
+          avgGapMs: hsrStats.frames > 1 ? Math.round(hsrStats.gapSum / (hsrStats.frames - 1)) : 0,
+          events: hsrStats.events.slice(-12)
+        }
+      };
+    }
   });
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
