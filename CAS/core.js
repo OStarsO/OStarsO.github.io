@@ -325,8 +325,26 @@
   }
   /* 动画名解析：ANIMS 为 { id: {zh,en} } */
   function animName(map, id, lang) {
-    var a = (map && map[id]) || (map && map.classic) || { zh: '', en: '' };
+    var a = (map && map[id]) || (map && map.hsr) || (map && map.normal) || (map && map.classic) || { zh: '', en: '' };
     return lang === 'en' ? a.en : a.zh;
+  }
+
+  /* 名称→星效映射：集中配置表命中则用配置星级，未命中（或值非法）回退默认星级 */
+  function starForName(map, name, fallback) {
+    var key = name == null ? '' : String(name);
+    if (map && key && Object.prototype.hasOwnProperty.call(map, key)) {
+      var v = Number(map[key]);
+      if (v >= 1 && v <= 5) return Math.floor(v);
+    }
+    return fallback;
+  }
+
+  /* 崩铁动画选片：5★ 传说 / 4★ 特殊 / 其余 普通；非法星级一律普通 */
+  function hsrVideoFor(star) {
+    var s = Number(star) || 0;
+    if (s >= 5) return 'legend';
+    if (s === 4) return 'special';
+    return 'normal';
   }
 
   api.clamp100 = clamp100;
@@ -355,6 +373,8 @@
   api.seatHeat = seatHeat;
   api.seatRangeError = seatRangeError;
   api.animName = animName;
+  api.starForName = starForName;
+  api.hsrVideoFor = hsrVideoFor;
 
   var g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this);
   g.__core__ = api;
