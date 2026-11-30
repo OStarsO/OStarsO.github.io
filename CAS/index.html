@@ -256,6 +256,7 @@
 <!-- 崩铁抽卡动画视频层：资源在 assets/ 本地播放，缺失/失败由 app.js 自动回退普通动画 -->
 <div id="hsrLayer" aria-hidden="true">
   <video id="hsrVideo" playsinline preload="auto" disablepictureinpicture></video>
+  <div class="hsr-loading" id="hsrLoading" data-zh="动画资源加载中…" data-en="Loading animation…">动画资源加载中…</div>
   <button type="button" class="skip-btn" id="hsrSkipBtn" data-zh="跳过 ▸" data-en="Skip ▸">跳过 ▸</button>
 </div>
 
@@ -466,6 +467,16 @@
                   </div>
                   <p class="set-desc" data-zh="抽卡动画的播放速度；抽取途中也可以点遮罩右上角的「跳过 ▸」直接看结果。" data-en="Playback speed of the draw animation. During a draw you can also hit “Skip ▸” in the overlay to jump straight to the result.">抽卡动画的播放速度；抽取途中也可以点遮罩右上角的「跳过 ▸」直接看结果。</p>
                   <p class="set-desc" id="animNameOut">当前动画：🌌 崩铁</p>
+                </section>
+
+          <section class="set-sec">
+                  <h4 data-zh="动画资源" data-en="ANIMATION ASSETS">动画资源</h4>
+                  <p class="set-desc" data-zh="崩铁 / 原神的开场动画是本地视频文件。网页版首次播放需要先下载对应视频，网速慢时会显示「加载中」并可能回退普通动画；可在这里检测或下载资源，把文件放到 index.html 同级的 assets/ 目录即可离线使用。" data-en="The Crash-Star Rail / Genshin intros are local video files. On the web they must be downloaded on first play; on a slow link you may see “Loading…” and fall back to the normal animation. Check or download the assets here and put them into the assets/ folder next to index.html for offline use.">崩铁 / 原神的开场动画是本地视频文件。网页版首次播放需要先下载对应视频，网速慢时会显示「加载中」并可能回退普通动画；可在这里检测或下载资源，把文件放到 index.html 同级的 assets/ 目录即可离线使用。</p>
+                  <div class="library-actions">
+                    <button type="button" id="resCheckBtn" data-zh="检测资源" data-en="Check assets">检测资源</button>
+                    <button type="button" id="resDownloadBtn" data-zh="下载资源" data-en="Download assets">下载资源</button>
+                  </div>
+                  <p class="set-desc" id="resStatus"></p>
                 </section>
 
           <section class="set-sec">
