@@ -75,6 +75,7 @@
             </button>
             <div class="anim-menu" id="animMenu">
               <button type="button" data-anim="hsr" data-zh="🌌 崩铁" data-en="🌌 HSR">🌌 崩铁</button>
+              <button type="button" data-anim="genshin" data-zh="✨ 原神" data-en="✨ Genshin">✨ 原神</button>
               <button type="button" data-anim="normal" data-zh="🎬 普通" data-en="🎬 Normal">🎬 普通</button>
             </div>
           </div>
@@ -245,6 +246,11 @@
     <div class="ten-grid" id="tenGrid"></div>
     <div class="ten-hint" id="tenHint" data-zh="点击任意处关闭" data-en="Click anywhere to close">点击任意处关闭</div>
   </div>
+</div>
+
+<!-- 动画专属页面背景（原神模式）：本地 bg 视频循环铺底，低配自动跳过 -->
+<div class="bg-layer" id="bgLayer" aria-hidden="true">
+  <video id="bgVideo" muted loop playsinline preload="none"></video>
 </div>
 
 <!-- 崩铁抽卡动画视频层：资源在 assets/ 本地播放，缺失/失败由 app.js 自动回退普通动画 -->
