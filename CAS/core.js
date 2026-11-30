@@ -347,6 +347,21 @@
     return 'normal';
   }
 
+  /* 抽卡开场视频选片键：anim = 'hsr' | 'genshin'，multi = 是否十连
+     原神：5★ 分单抽/十连，4★ 分单抽/十连，3★ 共用一段；保底出 5★（单抽）走「捕获明光」 */
+  function introKey(anim, star, multi, pity) {
+    var s = Number(star) || 0;
+    if (anim === 'genshin') {
+      if (s >= 5) {
+        if (!multi && (pity === '50' || pity === 'five')) return 'radiance';
+        return multi ? 'fiveTen' : 'five';
+      }
+      if (s === 4) return multi ? 'fourTen' : 'four';
+      return 'three';
+    }
+    return hsrVideoFor(s);
+  }
+
   api.clamp100 = clamp100;
   api.normalizeStars = normalizeStars;
   api.defaultStars = defaultStars;
@@ -375,6 +390,7 @@
   api.animName = animName;
   api.starForName = starForName;
   api.hsrVideoFor = hsrVideoFor;
+  api.introKey = introKey;
 
   var g = typeof globalThis !== 'undefined' ? globalThis : (typeof window !== 'undefined' ? window : this);
   g.__core__ = api;
