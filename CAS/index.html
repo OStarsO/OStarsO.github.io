@@ -70,18 +70,12 @@
           <button type="button" class="chip" id="speedChip">⏩ 1x</button>
           <div class="anim-switcher" id="animSwitcher">
             <button class="anim-trigger" id="animTrigger">
-              <span id="animLabel">🌊 经典</span>
+              <span id="animLabel">🌌 崩铁</span>
               <span class="caret">▾</span>
             </button>
             <div class="anim-menu" id="animMenu">
-              <button type="button" data-anim="classic" data-zh="🌊 经典" data-en="🌊 Classic">🌊 经典</button>
-              <button type="button" data-anim="thunder" data-zh="⚡ 雷霆" data-en="⚡ Thunder">⚡ 雷霆</button>
-              <button type="button" data-anim="meteor" data-zh="☄️ 流星" data-en="☄️ Meteor">☄️ 流星</button>
-              <button type="button" data-anim="spin" data-zh="🌀 旋涡" data-en="🌀 Vortex">🌀 旋涡</button>
-              <button type="button" data-anim="pulse" data-zh="💫 脉冲" data-en="💫 Pulse">💫 脉冲</button>
-              <button type="button" data-anim="glitch" data-zh="🔮 幻象" data-en="🔮 Illusion">🔮 幻象</button>
-              <button type="button" data-anim="starlight" data-zh="✨ 星河" data-en="✨ Starlight">✨ 星河</button>
-              <button type="button" data-anim="sakura" data-zh="🌸 樱花" data-en="🌸 Sakura">🌸 樱花</button>
+              <button type="button" data-anim="hsr" data-zh="🌌 崩铁" data-en="🌌 HSR">🌌 崩铁</button>
+              <button type="button" data-anim="normal" data-zh="🎬 普通" data-en="🎬 Normal">🎬 普通</button>
             </div>
           </div>
         </div>
@@ -227,7 +221,7 @@
 </nav>
 
 <!-- 单抽遮罩 -->
-<div class="draw-overlay anim-classic" id="drawOverlay" role="dialog" aria-modal="true" aria-label="抽选动画 / Draw" aria-hidden="true">
+<div class="draw-overlay anim-hsr" id="drawOverlay" role="dialog" aria-modal="true" aria-label="抽选动画 / Draw" aria-hidden="true">
   <div class="fx-layer"></div>
   <button type="button" class="skip-btn" id="skipDrawBtn" data-zh="跳过 ▸" data-en="Skip ▸">跳过 ▸</button>
   <div class="draw-stage">
@@ -242,7 +236,7 @@
 </div>
 
 <!-- 十连遮罩 -->
-<div class="ten-overlay anim-classic" id="tenOverlay" role="dialog" aria-modal="true" aria-label="十连结果 / Ten pull" aria-hidden="true">
+<div class="ten-overlay anim-hsr" id="tenOverlay" role="dialog" aria-modal="true" aria-label="十连结果 / Ten pull" aria-hidden="true">
   <div class="ten-fx"></div>
   <button type="button" class="skip-btn" id="skipTenBtn" data-zh="跳过 ▸" data-en="Skip ▸">跳过 ▸</button>
   <div class="ten-wrap">
@@ -251,6 +245,12 @@
     <div class="ten-grid" id="tenGrid"></div>
     <div class="ten-hint" id="tenHint" data-zh="点击任意处关闭" data-en="Click anywhere to close">点击任意处关闭</div>
   </div>
+</div>
+
+<!-- 崩铁抽卡动画视频层：资源在 assets/ 本地播放，缺失/失败由 app.js 自动回退普通动画 -->
+<div id="hsrLayer" aria-hidden="true">
+  <video id="hsrVideo" playsinline preload="auto" disablepictureinpicture></video>
+  <button type="button" class="skip-btn" id="hsrSkipBtn" data-zh="跳过 ▸" data-en="Skip ▸">跳过 ▸</button>
 </div>
 
 <!-- 导入弹窗 -->
@@ -459,7 +459,7 @@
                     <button type="button" data-speed="1.5">1.5x</button>
                   </div>
                   <p class="set-desc" data-zh="抽卡动画的播放速度；抽取途中也可以点遮罩右上角的「跳过 ▸」直接看结果。" data-en="Playback speed of the draw animation. During a draw you can also hit “Skip ▸” in the overlay to jump straight to the result.">抽卡动画的播放速度；抽取途中也可以点遮罩右上角的「跳过 ▸」直接看结果。</p>
-                  <p class="set-desc" id="animNameOut">当前动画：🌊 经典</p>
+                  <p class="set-desc" id="animNameOut">当前动画：🌌 崩铁</p>
                 </section>
 
           <section class="set-sec">
