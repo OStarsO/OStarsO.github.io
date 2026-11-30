@@ -238,6 +238,19 @@ eq('崩铁选片5星传说', T.hsrVideoFor(5), 'legend');
 eq('崩铁选片4星特殊', T.hsrVideoFor(4), 'special');
 eq('崩铁选片3星普通', T.hsrVideoFor(3), 'normal');
 eq('崩铁选片非法星级普通', T.hsrVideoFor(0), 'normal');
+// 开场视频选片（崩铁 / 原神，区分单抽与十连、保底明光）
+eq('崩铁5星传说', T.introKey('hsr', 5, false), 'legend');
+eq('崩铁4星十连特殊', T.introKey('hsr', 4, true), 'special');
+eq('崩铁3星普通', T.introKey('hsr', 3, false), 'normal');
+eq('原神5星单抽', T.introKey('genshin', 5, false), 'five');
+eq('原神5星十连', T.introKey('genshin', 5, true), 'fiveTen');
+eq('原神5星单抽保底走明光', T.introKey('genshin', 5, false, '50'), 'radiance');
+eq('原神5星十连不走明光', T.introKey('genshin', 5, true, '50'), 'fiveTen');
+eq('原神4星单抽', T.introKey('genshin', 4, false), 'four');
+eq('原神4星十连', T.introKey('genshin', 4, true), 'fourTen');
+eq('原神3星单抽', T.introKey('genshin', 3, false), 'three');
+eq('原神3星十连共用', T.introKey('genshin', 3, true), 'three');
+eq('原神缺省星级按3星', T.introKey('genshin', 0, false), 'three');
 
 console.log('');
 console.log('结果：' + pass + ' 通过，' + fail + ' 失败');
