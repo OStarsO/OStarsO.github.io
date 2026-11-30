@@ -2413,38 +2413,49 @@
     };
     v.requestVideoFrameCallback(tick);
   }
-  /* 暖机：首次交互时把当前动画最常用的片源挂上并缓存元数据，避免第一次抽卡时现解析 */
-  var hsrWarmDone = false;
+  /* 预热：把当前动画最常用的片源挂上并缓存元数据，缩短第一次抽卡的等待（网页版尤其明显） */
   function hsrWarm() {
-    if (hsrWarmDone) return;
-    hsrWarmDone = true;
-    var v = $('#hsrVideo'); if (!v) return;
-    var anim = state.settings.animation;
-    var map = ANIM_VIDEOS[anim];
+    var v = $('#hsrVideo'); if (!v || hsrPlaying) return;
+    var map = ANIM_VIDEOS[state.settings.animation];
     var first = map && (map.normal || map.three || map.five);
+    if (!first) return;
+    if (v.getAttribute('src') === first && v.readyState >= 1) return;
     try {
       v.muted = true;   /* 预热阶段不发声，真正播放时再按设置解静音 */
-      if (!v.getAttribute('src') && first) { v.src = first; v.load(); }
+      v.src = first;
+      v.load();
     } catch (e) { }
   }
   /* 开场视频：anim 为当前动画类型，multi 表示十连；返回 true 表示播放完成（跳过也算） */
+  var lastAnimWarn = 0;
+  function warnAnimFallback() {
+    var now = Date.now();
+    if (now - lastAnimWarn < 8000) return;
+    lastAnimWarn = now;
+    toast(lang() === 'en'
+      ? 'Animation video failed to load — fell back to the normal animation. Download assets in Settings → Animation assets.'
+      : '动画资源加载失败或超时，已回退普通动画；可在「设置 → 动画资源」下载后使用', 'err');
+  }
   function playIntro(anim, star, multi, pity) {
     return new Promise(function (resolve) {
       var layer = $('#hsrLayer'), v = $('#hsrVideo');
       if (!layer || !v || hsrPlaying) return resolve(false);
-      if (seatFxLite()) return resolve(false);
+      if (introLite()) return resolve(false);
       var map = ANIM_VIDEOS[anim];
       if (!map) return resolve(false);
       var key = __core__.introKey(anim, star, multi, pity);
       var file = map[key];
       if (!file) return resolve(false);
       hsrPlaying = true;
-      var done = false, watchdog = null;
+      var done = false, watchdog = null, slowTimer = null;
       function finish(ok) {
         if (done) return;
         done = true;
         clearTimeout(watchdog);
+        clearTimeout(slowTimer);
         v.onended = v.onerror = null;
+        v.onplaying = null;
+        layer.classList.remove('loading');
         try { v.pause(); } catch (e) { }
         /* 成功时保留已解码的片源，下次同档直接开播（不再整段重新解析）；
            失败时清掉 src，避免坏片源一直命中缓存 */
@@ -2456,6 +2467,7 @@
         document.body.classList.remove('hsr-playing');
         hsrStats.on = false;
         hsrPlaying = false;
+        if (!ok) warnAnimFallback();
         applyAnimBg();   /* 开场结束：原神背景视频恢复 */
         resolve(ok);
       }
@@ -2463,7 +2475,10 @@
       skipWaiters.push(function () { finish(true); });
       v.onerror = function () { finish(false); };
       v.onended = function () { finish(true); };
-      /* 加载看门狗：本地资源 2.5s 内仍未取得任何数据/报错就回退普通动画，绝不卡住抽卡流程 */
+      v.onplaying = function () { layer.classList.remove('loading'); };
+      /* 加载看门狗：本地文件 2.5s 内无数据即回退；网页版走网络，给 12s 并显示「加载中」，
+         超时/失败才回退普通动画（慢网下静默回退会让人以为动画坏了） */
+      var isWeb = location.protocol !== 'file:';
       watchdog = setTimeout(function () {
         if (done) return;
         if (v.error || v.readyState === 0) { finish(false); return; }
@@ -2471,7 +2486,10 @@
           var p3 = v.play();
           if (p3 && p3.catch) p3.catch(function () { finish(false); });
         }
-      }, 2500);
+      }, isWeb ? 12000 : 2500);
+      slowTimer = setTimeout(function () {
+        if (!done && v.readyState < 2) layer.classList.add('loading');
+      }, 900);
       /* 视频原声音量跟随设置（音效开关关掉时静音）—— 只播这一路声音，不再叠任何合成音效 */
       var snd = state.settings.sound || {};
       var volPct = Math.max(0, Math.min(100, Number(snd.volume) || 0)) / 100 *
@@ -2587,6 +2605,10 @@
   function seatFxLite() {
     return prefersReduce() || LOW_END || document.body.classList.contains('low-spec');
   }
+  /* 开场视频的降级条件：只尊重系统「减少动态效果」。
+     低配设备（≤4GB 内存 / ≤4 核）仍然要播抽卡动画 —— 之前跟着 seatFxLite 一起跳过，
+      classrooms 里的笔记本大多命中这个门槛，表现就是"动画根本不出来"。 */
+  function introLite() { return prefersReduce(); }
   function seatElByCell(cell) {
     return document.querySelector('#seatBody .seat[data-seat="' + cell + '"]');
   }
@@ -3827,6 +3849,94 @@
     layer.classList.add('on');
     var p = v.play();
     if (p && p.catch) p.catch(function () { });
+  }
+  /* ---------------- 动画资源：检测 / 下载 ----------------
+     网页版首次播放要下载 1.5–2.6MB 视频，慢网容易超时回退；这里提供显式的检测与下载。 */
+  var ANIM_RES = [
+    { url: 'assets/gacha-normal.mp4', zh: '崩铁 · 普通', en: 'HSR · Normal' },
+    { url: 'assets/gacha-special.mp4', zh: '崩铁 · 特殊', en: 'HSR · Special' },
+    { url: 'assets/gacha-legend.mp4', zh: '崩铁 · 传说', en: 'HSR · Legend' },
+    { url: 'assets/genshin-3star.mp4', zh: '原神 · 3★', en: 'Genshin · 3★' },
+    { url: 'assets/genshin-4star.mp4', zh: '原神 · 4★ 单抽', en: 'Genshin · 4★ single' },
+    { url: 'assets/genshin-4star-ten.mp4', zh: '原神 · 4★ 十连', en: 'Genshin · 4★ ten' },
+    { url: 'assets/genshin-5star.mp4', zh: '原神 · 5★ 单抽', en: 'Genshin · 5★ single' },
+    { url: 'assets/genshin-5star-ten.mp4', zh: '原神 · 5★ 十连', en: 'Genshin · 5★ ten' },
+    { url: 'assets/genshin-radiance.mp4', zh: '原神 · 捕获明光', en: 'Genshin · Radiance' },
+    { url: 'assets/genshin-bg.webm', zh: '原神 · 页面背景', en: 'Genshin · background' }
+  ];
+  function resName(r) { return lang() === 'en' ? r.en : r.zh; }
+  function setResMsg(txt) { var el = $('#resStatus'); if (el) el.textContent = txt || ''; }
+  /* 只取 2 字节探活：既能判断 200/206，又不会把整段视频拉下来 */
+  function probeRes(url) {
+    if (location.protocol === 'file:') return Promise.resolve({ ok: true, mode: 'file' });
+    return fetch(url, { method: 'GET', headers: { Range: 'bytes=0-1' }, cache: 'no-store' })
+      .then(function (r) {
+        try { if (r.body && r.body.cancel) r.body.cancel(); } catch (e) { }
+        return { ok: !!(r.ok || r.status === 206), status: r.status };
+      })
+      .catch(function () { return { ok: false, status: 0 }; });
+  }
+  async function checkAnimRes() {
+    var btn = $('#resCheckBtn'), dl = $('#resDownloadBtn'), L = lang();
+    if (location.protocol === 'file:') {
+      setResMsg(L === 'en' ? 'Local mode: assets are read straight from disk, nothing to download.' : '本地打开模式：资源直接从磁盘读取，无需下载。');
+      toast(L === 'en' ? 'Local mode — no download needed' : '本地打开模式，无需下载', 'ok');
+      return;
+    }
+    if (btn) { btn.disabled = true; btn.textContent = L === 'en' ? 'Checking…' : '检测中…'; }
+    if (dl) dl.disabled = true;
+    var ok = 0, bad = [];
+    for (var i = 0; i < ANIM_RES.length; i++) {
+      var r = ANIM_RES[i];
+      setResMsg((L === 'en' ? 'Checking ' : '检测中 ') + (i + 1) + '/' + ANIM_RES.length + ' · ' + resName(r));
+      var res = await probeRes(r.url);
+      if (res.ok) ok++; else bad.push(r);
+    }
+    if (btn) { btn.disabled = false; btn.textContent = L === 'en' ? 'Check assets' : '检测资源'; }
+    if (dl) dl.disabled = false;
+    setResMsg(ok === ANIM_RES.length
+      ? (L === 'en' ? ('All ' + ok + ' assets are reachable.') : ('全部 ' + ok + ' 个资源可访问。'))
+      : (L === 'en'
+        ? (ok + '/' + ANIM_RES.length + ' reachable · missing: ' + bad.map(function (x) { return x.en; }).join(', '))
+        : ('可用 ' + ok + '/' + ANIM_RES.length + '，缺失：' + bad.map(function (x) { return x.zh; }).join('、'))));
+    toast(ok === ANIM_RES.length
+      ? (L === 'en' ? 'Assets OK' : '资源齐全')
+      : (L === 'en' ? 'Some assets are missing' : '有资源缺失，可点「下载资源」'), ok === ANIM_RES.length ? 'ok' : 'err');
+  }
+  async function downloadAnimRes() {
+    var btn = $('#resDownloadBtn'), chk = $('#resCheckBtn'), L = lang();
+    if (location.protocol === 'file:') {
+      toast(L === 'en' ? 'Local mode — assets already on disk' : '本地打开模式，资源已在磁盘上', 'ok');
+      return;
+    }
+    if (btn) btn.disabled = true;
+    if (chk) chk.disabled = true;
+    var bad = [];
+    for (var i = 0; i < ANIM_RES.length; i++) {
+      var r = ANIM_RES[i];
+      if (btn) btn.textContent = (L === 'en' ? 'Downloading ' : '下载中 ') + (i + 1) + '/' + ANIM_RES.length;
+      setResMsg(resName(r) + ' · ' + r.url);
+      try {
+        var res = await fetch(r.url, { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var blob = await res.blob();
+        var href = URL.createObjectURL(blob);
+        var a = document.createElement('a');
+        a.href = href; a.download = r.url.split('/').pop();
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function (u) { return function () { URL.revokeObjectURL(u); }; }(href), 5000);
+        await wait(260);
+      } catch (e) { bad.push(r); }
+    }
+    if (btn) { btn.disabled = false; btn.textContent = L === 'en' ? 'Download assets' : '下载资源'; }
+    if (chk) chk.disabled = false;
+    if (bad.length) {
+      setResMsg(L === 'en' ? ('Downloaded ' + (ANIM_RES.length - bad.length) + '/' + ANIM_RES.length + ' · failed: ' + bad.map(function (x) { return x.en; }).join(', ')) : ('已下载 ' + (ANIM_RES.length - bad.length) + '/' + ANIM_RES.length + '，失败：' + bad.map(function (x) { return x.zh; }).join('、')));
+      toast(L === 'en' ? 'Some files failed to download' : '部分文件下载失败，请重试', 'err');
+    } else {
+      setResMsg(L === 'en' ? 'Downloaded. Put the files into assets/ next to index.html for offline use.' : '已全部下载。把文件放到 index.html 同级的 assets/ 目录即可离线使用。');
+      toast(L === 'en' ? 'All assets downloaded' : '资源已全部下载', 'ok');
+    }
   }
   /* 读取背景图片：压到最长边 1600px、JPEG 0.72，尽量少占 localStorage */
   function readBgImage(file) {
@@ -6623,6 +6733,7 @@
       if (!ANIMS[a]) return;
       state.settings.animation = a;
       applyAnimBg();
+      hsrWarm();   /* 切换动画后预热该动画最常用的片源 */
       save();
       $$('#animMenu button').forEach(function (x) { x.classList.toggle('active', x.dataset.anim === a); });
       var lbl = $('#animLabel');
@@ -7401,6 +7512,18 @@
       state.settings.bg = 'auto';
       applyBg(); buildAppearance(); save();
       toast(lang() === 'en' ? 'Background cleared' : '已清除自定义背景', 'ok');
+    });
+
+    // 动画资源：检测 / 下载（按钮自身带加载态与结果反馈）
+    var resCheckBtn = $('#resCheckBtn');
+    if (resCheckBtn) resCheckBtn.addEventListener('click', function () {
+      Sfx.play('click', 0.5);
+      checkAnimRes();
+    });
+    var resDownloadBtn = $('#resDownloadBtn');
+    if (resDownloadBtn) resDownloadBtn.addEventListener('click', function () {
+      Sfx.play('click', 0.5);
+      downloadAnimRes();
     });
 
     // 名单库
@@ -8404,6 +8527,7 @@
   C.Sfx = Sfx; C.Speech = Speech; C.ANIMS = ANIMS; C.animName = animName;
   C.NAME_STAR_FX = NAME_STAR_FX; C.ANIM_VIDEOS = ANIM_VIDEOS; C.ANIM_BG = ANIM_BG; C.applyNameStar = applyNameStar;
   C.hsrTier = hsrTier; C.playIntro = playIntro; C.applyAnimBg = applyAnimBg;
+  C.ANIM_RES = ANIM_RES; C.checkAnimRes = checkAnimRes; C.downloadAnimRes = downloadAnimRes;
   C.loadSheetJS = loadSheetJS; C.sheetNamesOf = sheetNamesOf; C.sheetToText = sheetToText; C.fillSheetSelect = fillSheetSelect; C.readFileText = readFileText;
   C.applyPoints = applyPoints; C.exportPoints = exportPoints; C.recountPoints = recountPoints;
   C.seatSheetAoa = seatSheetAoa; C.exportSeatXlsx = exportSeatXlsx; C.importSeatExcel = importSeatExcel;
