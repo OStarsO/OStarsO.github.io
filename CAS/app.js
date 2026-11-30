@@ -75,10 +75,11 @@
     5: 'rgba(255,215,0,.55)', 4: 'rgba(199,125,255,.5)', 3: 'rgba(110,231,255,.45)',
     2: 'rgba(138,255,193,.4)', 1: 'rgba(154,165,196,.3)'
   };
-  /* 抽卡动画只有两种：普通（本地卡牌演出）/ 崩铁（参考崩坏：星穹铁道抽卡演出的本地视频） */
+  /* 抽卡动画：普通（本地卡牌演出）/ 崩铁 / 原神（各自的本地视频开场） */
   var ANIMS = {
     normal: { zh: '🎬 普通', en: '🎬 Normal' },
-    hsr: { zh: '🌌 崩铁', en: '🌌 HSR' }
+    hsr: { zh: '🌌 崩铁', en: '🌌 HSR' },
+    genshin: { zh: '✨ 原神', en: '✨ Genshin' }
   };
   /* 名称→星效映射表（集中配置，便于增删）：
      命中的名称固定展示对应星级效果（卡面/音效/历史一致），未命中名称使用抽取到的默认星级。
@@ -88,13 +89,25 @@
     // '李四': 4,
     // '王五': 3
   };
-  /* 崩铁动画本地视频资源（assets/ 与 index.html 同目录，纯离线播放；
+  /* 各动画的本地视频资源（assets/ 与 index.html 同目录，纯离线播放；
      资源缺失 / 加载超时 / 播放失败时自动回退「普通」动画） */
-  var HSR_VIDEOS = {
-    normal: 'assets/gacha-normal.mp4',
-    special: 'assets/gacha-special.mp4',
-    legend: 'assets/gacha-legend.mp4'
+  var ANIM_VIDEOS = {
+    hsr: {
+      legend: 'assets/gacha-legend.mp4',
+      special: 'assets/gacha-special.mp4',
+      normal: 'assets/gacha-normal.mp4'
+    },
+    genshin: {
+      five: 'assets/genshin-5star.mp4',
+      fiveTen: 'assets/genshin-5star-ten.mp4',
+      four: 'assets/genshin-4star.mp4',
+      fourTen: 'assets/genshin-4star-ten.mp4',
+      three: 'assets/genshin-3star.mp4',
+      radiance: 'assets/genshin-radiance.mp4'
+    }
   };
+  /* 原神动画的页面背景（网页底图，循环播放；低配/减少动效时自动跳过） */
+  var ANIM_BG = { genshin: 'assets/genshin-bg.webm' };
   function animName(id, L) {
     return __core__.animName(ANIMS, id, (L || lang()));
   }
@@ -2400,23 +2413,30 @@
     };
     v.requestVideoFrameCallback(tick);
   }
-  /* 暖机：首次交互时把最常用的「普通」片源挂上并缓存元数据，避免第一次抽卡时现解析 */
+  /* 暖机：首次交互时把当前动画最常用的片源挂上并缓存元数据，避免第一次抽卡时现解析 */
   var hsrWarmDone = false;
   function hsrWarm() {
     if (hsrWarmDone) return;
     hsrWarmDone = true;
     var v = $('#hsrVideo'); if (!v) return;
+    var anim = state.settings.animation;
+    var map = ANIM_VIDEOS[anim];
+    var first = map && (map.normal || map.three || map.five);
     try {
       v.muted = true;   /* 预热阶段不发声，真正播放时再按设置解静音 */
-      if (!v.getAttribute('src') && HSR_VIDEOS.normal) { v.src = HSR_VIDEOS.normal; v.load(); }
+      if (!v.getAttribute('src') && first) { v.src = first; v.load(); }
     } catch (e) { }
   }
-  function playHsrIntro(star) {
+  /* 开场视频：anim 为当前动画类型，multi 表示十连；返回 true 表示播放完成（跳过也算） */
+  function playIntro(anim, star, multi, pity) {
     return new Promise(function (resolve) {
       var layer = $('#hsrLayer'), v = $('#hsrVideo');
       if (!layer || !v || hsrPlaying) return resolve(false);
       if (seatFxLite()) return resolve(false);
-      var file = HSR_VIDEOS[hsrTier(star)];
+      var map = ANIM_VIDEOS[anim];
+      if (!map) return resolve(false);
+      var key = __core__.introKey(anim, star, multi, pity);
+      var file = map[key];
       if (!file) return resolve(false);
       hsrPlaying = true;
       var done = false, watchdog = null;
@@ -2436,6 +2456,7 @@
         document.body.classList.remove('hsr-playing');
         hsrStats.on = false;
         hsrPlaying = false;
+        applyAnimBg();   /* 开场结束：原神背景视频恢复 */
         resolve(ok);
       }
       /* 跳过（Esc / 跳过按钮）与视频结束统一走 finish */
@@ -2467,6 +2488,9 @@
       else if (v.readyState > 0) { try { v.currentTime = 0; } catch (e4) { } }
       layer.classList.add('active');
       document.body.classList.add('hsr-playing');
+      /* 背景视频先停：开场视频播放期间不需要两份解码 */
+      var bgv = $('#bgVideo');
+      if (bgv) { try { bgv.pause(); } catch (eb) { } }
       hsrStatsBind(v);
       hsrStatsReset();
       hsrStatsFrames(v);
@@ -2784,11 +2808,11 @@
       : (src === 'number'
         ? (lang() === 'en' ? 'Drawing a seat number…' : '正在抽取序号…')
         : (src === 'seat' ? (lang() === 'en' ? 'Drawing a seat…' : '正在抽取座位…') : (lang() === 'en' ? 'Drawing…' : '正在抽选…')));
-    /* 崩铁动画：先播本地视频（按星级选片），播放失败/被跳过则回退普通滚动演出 */
+    /* 视频开场动画（崩铁 / 原神）：先播本地视频，播放失败/被跳过则回退普通滚动演出 */
     var hsrPlayed = false;
-    if (state.settings.animation === 'hsr') {
+    if (state.settings.animation !== 'normal') {
       if (ov) ov.classList.add('hsr-intro');
-      hsrPlayed = await playHsrIntro(star);
+      hsrPlayed = await playIntro(state.settings.animation, star, false, pityNotice);
       if (ov) ov.classList.remove('hsr-intro');
     }
     var skipped = false;
@@ -3089,11 +3113,11 @@
       flushPityNotice();
       return;
     }
-    /* 崩铁动画：十连按最高星级选片（有 5★ 播传说、有 4★ 播特殊、否则普通），失败/跳过直接开卡堆 */
-    if (state.settings.animation === 'hsr') {
+    /* 视频开场：十连按最高星级选片（原神还区分单抽/十连素材），失败/跳过直接开卡堆 */
+    if (state.settings.animation !== 'normal') {
       var bestStarTen = 0;
       results.forEach(function (r) { if (r.star > bestStarTen) bestStarTen = r.star; });
-      await playHsrIntro(bestStarTen);
+      await playIntro(state.settings.animation, bestStarTen, true, pityNotice);
     }
     renderTenCards(results);
     showTenOverlay();
@@ -3782,6 +3806,27 @@
       el.style.backgroundImage = 'none';
       document.body.classList.remove('has-custom-bg');
     }
+  }
+  /* 动画专属页面背景：原神模式用 bg 视频循环铺底（低配 / 减少动效时自动跳过，保留纯色底） */
+  function applyAnimBg() {
+    var layer = $('#bgLayer'), v = $('#bgVideo');
+    if (!layer || !v) return;
+    var src = ANIM_BG[state.settings.animation];
+    var want = !!src && !seatFxLite();
+    if (!want) {
+      try { v.pause(); } catch (e) { }
+      layer.classList.remove('on');
+      return;
+    }
+    if (v.getAttribute('src') !== src) { v.muted = true; v.loop = true; v.src = src; }
+    if (!v._bgBound) {
+      v._bgBound = true;
+      /* 浏览器不支持 VP9 / 文件缺失时静默回退到纯色底 */
+      v.addEventListener('error', function () { layer.classList.remove('on'); });
+    }
+    layer.classList.add('on');
+    var p = v.play();
+    if (p && p.catch) p.catch(function () { });
   }
   /* 读取背景图片：压到最长边 1600px、JPEG 0.72，尽量少占 localStorage */
   function readBgImage(file) {
@@ -6577,6 +6622,7 @@
       var a = b.dataset.anim;
       if (!ANIMS[a]) return;
       state.settings.animation = a;
+      applyAnimBg();
       save();
       $$('#animMenu button').forEach(function (x) { x.classList.toggle('active', x.dataset.anim === a); });
       var lbl = $('#animLabel');
@@ -8288,6 +8334,7 @@
     applyTheme();
     applyAccent();
     applyBg();
+    applyAnimBg();
     applySkin();
     applySoundBtn();
     buildStarConfig();
@@ -8355,8 +8402,8 @@
   C.renderStageNote = renderStageNote; C.syncDrawModeUI = syncDrawModeUI;
   C.groupColor = groupColor; C.GROUP_PALETTE = GROUP_PALETTE;
   C.Sfx = Sfx; C.Speech = Speech; C.ANIMS = ANIMS; C.animName = animName;
-  C.NAME_STAR_FX = NAME_STAR_FX; C.HSR_VIDEOS = HSR_VIDEOS; C.applyNameStar = applyNameStar;
-  C.hsrTier = hsrTier; C.playHsrIntro = playHsrIntro;
+  C.NAME_STAR_FX = NAME_STAR_FX; C.ANIM_VIDEOS = ANIM_VIDEOS; C.ANIM_BG = ANIM_BG; C.applyNameStar = applyNameStar;
+  C.hsrTier = hsrTier; C.playIntro = playIntro; C.applyAnimBg = applyAnimBg;
   C.loadSheetJS = loadSheetJS; C.sheetNamesOf = sheetNamesOf; C.sheetToText = sheetToText; C.fillSheetSelect = fillSheetSelect; C.readFileText = readFileText;
   C.applyPoints = applyPoints; C.exportPoints = exportPoints; C.recountPoints = recountPoints;
   C.seatSheetAoa = seatSheetAoa; C.exportSeatXlsx = exportSeatXlsx; C.importSeatExcel = importSeatExcel;
@@ -8384,7 +8431,8 @@
     applyNameStar: applyNameStar,
     hsrTier: hsrTier,
     nameStarFx: NAME_STAR_FX,
-    hsrVideos: HSR_VIDEOS,
+    animVideos: ANIM_VIDEOS,
+    animBg: ANIM_BG,
     hsrWarm: hsrWarm,
     /* 本地播放体检：控制台执行 __test__.videoDiag()，看 dropped/total 帧、逐帧间隔与事件线 */
     videoDiag: function () {
