@@ -447,9 +447,22 @@ body.light .dock button:hover{background:rgba(255,255,255,.22);color:#fff}
 .anim-normal .roll-card.winner{animation:winPop .85s cubic-bezier(.2,1.4,.3,1)}
 @keyframes winPop{0%{transform:scale(.88)}55%{transform:scale(1.09)}100%{transform:scale(1)}}
 
+/* ---------- 动画专属页面背景（原神模式） ---------- */
+/* 本地 bg.webm 循环铺底；z-index:-2 让它位于 .app（z-index:1）之后、body 底色之前 */
+.bg-layer{position:fixed;inset:0;z-index:-2;overflow:hidden;background:#04050c;opacity:0;transition:opacity .8s ease;pointer-events:none}
+.bg-layer.on{opacity:1}
+.bg-layer video{width:100%;height:100%;object-fit:cover;display:block}
+/* 压暗层：保证玻璃面板上的文字可读 */
+.bg-layer::after{content:'';position:absolute;inset:0;background:linear-gradient(180deg,rgba(6,6,14,.35),rgba(6,6,14,.78))}
+/* 播开场视频时先藏起来，省一份解码与合成 */
+body.hsr-playing .bg-layer{opacity:0}
+
 /* 🌌 崩铁：开场播放本地视频（#hsrLayer），揭晓卡牌带稀有度辉光 */
 .anim-hsr .roll-card.winner{animation:winPop .85s cubic-bezier(.2,1.4,.3,1)}
 .anim-hsr .draw-hint{color:rgba(190,214,255,.85)}
+/* ✨ 原神：视频开场 + 揭晓卡牌弹跳 */
+.anim-genshin .roll-card.winner{animation:winPop .85s cubic-bezier(.2,1.4,.3,1)}
+.anim-genshin .draw-hint{color:rgba(255,238,200,.9)}
 #hsrLayer{position:fixed;inset:0;z-index:320;display:none;background:#000;contain:layout paint}
 #hsrLayer.active{display:block}
 /* 绝对定位 + margin:auto 居中：盒子尺寸确定，不会因为视频元数据未到而塌陷成 0 高；
