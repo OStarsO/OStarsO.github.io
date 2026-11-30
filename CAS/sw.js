@@ -1,15 +1,15 @@
 /* sw.js — 离线缓存（P1）。file:// 下不会注册，HTTP(S) 首次访问后可用。 */
-const CACHE = 'cas-v14';
+const CACHE = 'cas-v16';
 const ASSETS = [
   './', './index.html', './styles.css', './app.js', './core.js',
   './seat.js', './draw.js', './points.js', './importer.js',
-  './manifest.webmanifest', './icon.svg',
-  './assets/gacha-normal.mp4', './assets/gacha-special.mp4', './assets/gacha-legend.mp4',
-  './assets/genshin-bg.webm', './assets/genshin-3star.mp4'
+  './manifest.webmanifest', './icon.svg'
 ];
-/* xlsx.b64.js（1.17 MB）与崩铁动画视频（约 13 MB）的取舍说明：
-   视频参与预缓存（崩铁是默认动画，抽卡体验不能等网络）；
-   xlsx.b64.js 不参与：按需懒加载，首次用到时由 fetch handler 自动写入缓存。 */
+/* 动画视频（约 20MB）不参与预缓存：
+   ① 预缓存会在页面刚打开时抢带宽，慢网下反而拖慢首次抽卡；
+   ② 视频走 Range 请求，交给浏览器原生处理最稳（SW 返回整包会破坏拖动/起播）；
+   ③ 需要离线播放时用「设置 → 动画资源 → 下载资源」。 */
+const MEDIA_RE = /\.(mp4|webm|m4a|mp3|m4v)$/i;
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -30,6 +30,10 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
+
+  /* 媒体请求完全交给浏览器：Range/分片/预加载由媒体栈自己处理，
+     SW 插手会导致“整包返回”“206 被缓存”等播放异常。 */
+  if (req.destination === 'video' || req.destination === 'audio' || MEDIA_RE.test(url.pathname)) return;
 
   if (req.mode === 'navigate') {
     event.respondWith(

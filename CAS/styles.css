@@ -470,6 +470,9 @@ body.hsr-playing .bg-layer{opacity:0}
 #hsrVideo{position:absolute;inset:0;margin:auto;width:100%;height:100%;max-width:1600px;max-height:900px;object-fit:contain;background:#000;transform:translateZ(0);backface-visibility:hidden}
 #hsrLayer .skip-btn{display:none}
 #hsrLayer.active .skip-btn{display:block}
+/* 慢网加载提示：视频起播前给一个明确反馈，避免以为卡死 */
+#hsrLayer .hsr-loading{display:none;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:#cfe3ff;font-size:14px;letter-spacing:.18em;animation:hintPulse 1.6s ease-in-out infinite}
+#hsrLayer.loading .hsr-loading{display:block}
 /* 视频播放期间：下层遮罩的 backdrop-filter 会对持续重绘的背景做全屏重模糊，
    是集显掉帧的主因；同时熄灭光效层、停掉背景动画，把 GPU 全留给视频。 */
 body.hsr-playing .draw-overlay,
